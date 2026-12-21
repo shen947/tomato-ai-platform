@@ -1,0 +1,39 @@
+"""All runtime settings come from environment variables (see .env.example).
+
+Nothing secret is ever hard-coded: provider keys and DB URLs are read here once
+at startup and passed to the parts that need them.
+"""
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    database_url: str = "postgresql://postgres@localhost:5432/tomato"
+    redis_url: str = "redis://localhost:6379/0"
+
+    # Real LLM providers (both expose OpenAI-compatible endpoints).
+    groq_api_key: str = ""
+    gemini_api_key: str = ""
+
+    # Test hooks the organisers' automated tests call (/api/eval/*).
+    enable_eval_hooks: bool = False
+    # Admin token protecting the control-plane API and admin UI.
+    admin_token: str = "change-me"
+
+    # Resilience knobs.
+    provider_timeout_s: float = 30.0
+    max_attempts_per_provider: int = 2
+    breaker_failure_threshold: int = 5
+    breaker_window_s: float = 30.0
+    breaker_cooldown_s: float = 20.0
+
+    # How long an API-key lookup is cached in process (keeps Postgres off the hot path).
+    key_cache_ttl_s: float = 30.0
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

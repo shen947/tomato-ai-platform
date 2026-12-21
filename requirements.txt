@@ -1,0 +1,7 @@
+fastapi==0.*
+uvicorn[standard]
+httpx
+asyncpg
+redis
+pydantic-settings
+jsonschema
