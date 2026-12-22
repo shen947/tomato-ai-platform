@@ -50,3 +50,25 @@ def test_latency_ewma():
     lt.observe("m", 200)
     lt.observe("m", 100)
     assert lt.get("m", 0) == 150
+
+
+def test_provider_failing_half_the_time_opens():
+    b = CircuitBreaker(threshold=3, clock=Clock())
+    for _ in range(3):
+        b.record_success()
+        b.record_failure()
+    assert b.state == BreakerState.OPEN
+
+
+def test_a_few_errors_in_heavy_traffic_do_not_open():
+    b = CircuitBreaker(threshold=3, clock=Clock())
+    for i in range(100):
+        b.record_failure() if i % 20 == 0 else b.record_success()
+    assert b.state == BreakerState.CLOSED
+
+
+def test_late_success_does_not_close_an_open_breaker():
+    b = CircuitBreaker(threshold=1, clock=Clock())
+    b.record_failure()
+    b.record_success()
+    assert b.state == BreakerState.OPEN

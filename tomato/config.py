@@ -24,11 +24,13 @@ class Settings(BaseSettings):
     admin_token: str = "change-me"
 
     # Resilience knobs.
-    provider_timeout_s: float = 30.0
-    max_attempts_per_provider: int = 2
+    provider_timeout_s: float = 20.0      # one attempt (for a stream: until its first chunk)
+    request_deadline_s: float = 45.0      # all retries and fallbacks together
+    max_attempts_per_model: int = 2
     breaker_failure_threshold: int = 5
     breaker_window_s: float = 30.0
     breaker_cooldown_s: float = 20.0
+    quota_cooldown_s: float = 15.0        # after a 429 that carries no Retry-After
 
     # How long an API-key lookup is cached in process (keeps Postgres off the hot path).
     key_cache_ttl_s: float = 30.0

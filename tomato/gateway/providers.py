@@ -5,40 +5,57 @@ adapter class talks to both; what differs per provider is the base URL, key and 
 catalog. Every failure is normalised into a ProviderError that says whether it is
 *retryable* (worth trying again / falling back) — the router relies only on that.
 """
+import copy
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import date
 
 import httpx
 
-# ₹ per 1M tokens (approx. list price in USD x 85). `quality` is our own 1-5 rating used by
-# the "quality" policy; `latency_prior_ms` seeds the "fastest" policy until we have live data.
-USD_INR = 85.0
+# List prices are in USD per 1M tokens (checked 22 Dec 2026) and converted to ₹ at a fixed rate,
+# so that budgets do not drift with the currency market from one day to the next.
+USD_INR = 92.5
 
 
 @dataclass(frozen=True)
 class ModelInfo:
     provider: str
     model: str
-    input_inr_per_m: float
-    output_inr_per_m: float
-    quality: int
-    latency_prior_ms: float
+    input_usd_per_m: float
+    output_usd_per_m: float
+    quality: int               # our own 1-5 rating, used by the "quality" policy
+    latency_prior_ms: float    # seeds the "fastest" policy until we have live measurements
     supports_tools: bool = True
+    # Announced price changes: (effective date, input USD, output USD), oldest first.
+    price_changes: tuple[tuple[date, float, float], ...] = ()
 
     @property
     def qualified_name(self) -> str:
         return f"{self.provider}/{self.model}"
 
-    def cost_inr(self, prompt_tokens: int, completion_tokens: int) -> float:
-        return (prompt_tokens * self.input_inr_per_m + completion_tokens * self.output_inr_per_m) / 1_000_000
+    def price_inr(self, on: date | None = None) -> tuple[float, float]:
+        """(input, output) in ₹ per 1M tokens on a given day (default: today)."""
+        on = on or date.today()
+        price_in, price_out = self.input_usd_per_m, self.output_usd_per_m
+        for effective, new_in, new_out in self.price_changes:
+            if on >= effective:
+                price_in, price_out = new_in, new_out
+        return price_in * USD_INR, price_out * USD_INR
+
+    def cost_inr(self, prompt_tokens: int, completion_tokens: int, on: date | None = None) -> float:
+        price_in, price_out = self.price_inr(on)
+        return (prompt_tokens * price_in + completion_tokens * price_out) / 1_000_000
 
 
+# Free-tier quotas are per MODEL, so several models per provider also means more headroom.
 DEFAULT_CATALOG: list[ModelInfo] = [
-    ModelInfo("groq", "llama-3.1-8b-instant", 0.05 * USD_INR, 0.08 * USD_INR, quality=2, latency_prior_ms=400),
-    ModelInfo("groq", "llama-3.3-70b-versatile", 0.59 * USD_INR, 0.79 * USD_INR, quality=4, latency_prior_ms=900),
-    ModelInfo("gemini", "gemini-2.5-flash-lite", 0.10 * USD_INR, 0.40 * USD_INR, quality=3, latency_prior_ms=800),
-    ModelInfo("gemini", "gemini-2.5-flash", 0.30 * USD_INR, 2.50 * USD_INR, quality=5, latency_prior_ms=1500),
+    ModelInfo("groq", "openai/gpt-oss-20b", 0.075, 0.30, quality=2, latency_prior_ms=500),
+    ModelInfo("groq", "openai/gpt-oss-120b", 0.15, 0.60, quality=4, latency_prior_ms=900),
+    ModelInfo("gemini", "gemini-3.1-flash-lite", 0.25, 1.50, quality=2, latency_prior_ms=900),
+    ModelInfo("gemini", "gemini-3.5-flash-lite", 0.30, 2.50, quality=3, latency_prior_ms=1000),
+    ModelInfo("gemini", "gemini-3.8-flash", 0.75, 3.75, quality=5, latency_prior_ms=1800,
+              price_changes=((date(2027, 1, 1), 1.50, 7.50),)),
 ]
 
 
@@ -52,15 +69,37 @@ class ProviderError(Exception):
 
     @property
     def retryable(self) -> bool:
-        """429, 5xx and timeouts/connection errors: same provider may succeed on retry."""
+        """429, 5xx and timeouts/connection errors: the same model may succeed on a retry.
+        Every other 4xx would fail again in the same way, so it is never retried as is."""
         return self.status is None or self.status == 429 or self.status >= 500
 
     @property
-    def fallback_eligible(self) -> bool:
-        """Errors that say "this provider can't serve right now", so another provider should try.
-        401/403/404 mean the provider is misconfigured (bad key, model removed) — not the caller's fault.
-        A plain 400 is treated as the caller's fault and returned as-is."""
-        return self.retryable or self.status in (401, 403, 404)
+    def provider_unhealthy(self) -> bool:
+        """Counts towards the circuit breaker. 429 does not: it means one model's quota is
+        used up, while the provider itself is up (see Router.cooldown_until)."""
+        return self.status is None or self.status >= 500
+
+
+# Gemini 3 signs its tool calls and rejects a replayed call without a signature. After a
+# fallback the call may have come from another provider, so there is nothing to replay:
+# this is the placeholder Google documents for that case.
+GEMINI_SKIP_SIGNATURE = "skip_thought_signature_validator"
+
+
+def prepare_messages(provider: str, messages: list[dict]) -> list[dict]:
+    """Makes a conversation that started on one provider acceptable to another."""
+    messages = copy.deepcopy(messages)
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        msg.pop("reasoning", None)  # Groq returns it; it is not a standard input field
+        for i, call in enumerate(msg.get("tool_calls") or []):
+            if provider != "gemini":
+                call.pop("extra_content", None)
+            elif i == 0:  # with parallel calls only the first one carries the signature
+                google = call.setdefault("extra_content", {}).setdefault("google", {})
+                google.setdefault("thought_signature", GEMINI_SKIP_SIGNATURE)
+    return messages
 
 
 def _retry_after(resp: httpx.Response) -> float | None:
@@ -95,7 +134,10 @@ class OpenAICompatProvider:
         except httpx.TransportError as e:
             raise ProviderError(self.name, None, f"network: {e!r}") from e
         await self._raise_for_status(resp)
-        return resp.json()
+        try:
+            return resp.json()
+        except ValueError as e:  # e.g. an HTML error page with status 200
+            raise ProviderError(self.name, 502, "response was not JSON") from e
 
     async def stream(self, body: dict) -> AsyncIterator[dict]:
         """Yields parsed chunk dicts. Raises ProviderError *before the first yield* if the
@@ -110,7 +152,13 @@ class OpenAICompatProvider:
                     data = line[5:].strip()
                     if data == "[DONE]":
                         return
-                    yield json.loads(data)
+                    try:
+                        chunk = json.loads(data)
+                    except ValueError as e:
+                        raise ProviderError(self.name, 502, "stream chunk was not JSON") from e
+                    if "error" in chunk and not chunk.get("choices"):
+                        raise ProviderError(self.name, 502, str(chunk["error"])[:500])
+                    yield chunk
         except httpx.TimeoutException as e:
             raise ProviderError(self.name, None, f"timeout: {e!r}") from e
         except httpx.TransportError as e:
