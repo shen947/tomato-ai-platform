@@ -132,9 +132,8 @@ class Router:
         out = {k: v for k, v in body.items() if k not in ("stream", "stream_options")}
         out["model"] = model.model
         out["messages"] = prepare_messages(model.provider, body["messages"])
-        # All catalog models "think" first, and thinking is billed as output. Keep it short
-        # unless the caller asks otherwise.
-        out.setdefault("reasoning_effort", "low")
+        for field_name, value in model.defaults:
+            out.setdefault(field_name, value)
         return out
 
     async def complete(self, body: dict, policy: str, chaos_fail: set[str]) -> tuple[dict, RouteResult]:

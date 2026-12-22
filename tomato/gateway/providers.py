@@ -27,6 +27,9 @@ class ModelInfo:
     quality: int               # our own 1-5 rating, used by the "quality" policy
     latency_prior_ms: float    # seeds the "fastest" policy until we have live measurements
     supports_tools: bool = True
+    # Request fields to add unless the caller sets them. All our models "think" first, and
+    # thinking is billed as output, so by default we ask for little of it.
+    defaults: tuple[tuple[str, str], ...] = (("reasoning_effort", "low"),)
     # Announced price changes: (effective date, input USD, output USD), oldest first.
     price_changes: tuple[tuple[date, float, float], ...] = ()
 
@@ -52,6 +55,10 @@ class ModelInfo:
 DEFAULT_CATALOG: list[ModelInfo] = [
     ModelInfo("groq", "openai/gpt-oss-20b", 0.075, 0.30, quality=2, latency_prior_ms=500),
     ModelInfo("groq", "openai/gpt-oss-120b", 0.15, 0.60, quality=4, latency_prior_ms=900),
+    # Preview model with its own daily quota: the reserve when Gemini is down and both GPT-OSS
+    # models are used up. "parsed" keeps its thinking out of the answer text.
+    ModelInfo("groq", "qwen/qwen3.8-27b", 0.80, 4.00, quality=3, latency_prior_ms=1200,
+              defaults=(("reasoning_format", "parsed"),)),
     ModelInfo("gemini", "gemini-3.1-flash-lite", 0.25, 1.50, quality=2, latency_prior_ms=900),
     ModelInfo("gemini", "gemini-3.5-flash-lite", 0.30, 2.50, quality=3, latency_prior_ms=1000),
     ModelInfo("gemini", "gemini-3.8-flash", 0.75, 3.75, quality=5, latency_prior_ms=1800,

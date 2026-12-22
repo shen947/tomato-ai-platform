@@ -173,3 +173,11 @@ def test_client_disconnect_cancels_every_walker():
         await asyncio.gather(request, return_exceptions=True)
         return len(asyncio.all_tasks()) - 1
     assert asyncio.run(run()) == 0
+
+
+def test_model_specific_defaults_yield_to_the_caller():
+    r = make(StubProvider("groq"), StubProvider("gemini"))
+    oss, qwen = r.find_model("openai/gpt-oss-20b"), r.find_model("qwen/qwen3.8-27b")
+    assert r._upstream_body(BODY, oss)["reasoning_effort"] == "low"
+    assert r._upstream_body({**BODY, "reasoning_effort": "high"}, oss)["reasoning_effort"] == "high"
+    assert "reasoning_effort" not in r._upstream_body(BODY, qwen)
