@@ -1,7 +1,8 @@
-fastapi==0.*
-uvicorn[standard]
-httpx
-asyncpg
-redis
-pydantic-settings
-jsonschema
+fastapi==0.168.4
+uvicorn[standard]==0.54.0
+httpx==0.29.0
+asyncpg==0.32.0
+redis==8.2.1
+pydantic-settings==2.16.4
+jsonschema==4.26.0
+referencing==0.37.0

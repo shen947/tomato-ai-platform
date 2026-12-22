@@ -1,0 +1,30 @@
+# Render Blueprint (free tier). Secrets marked `sync: false` are typed into Render's own form.
+services:
+  - type: web
+    name: tomato-ai-platform
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL        # Neon Postgres (Render's free Postgres expires after 30 days)
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ENABLE_EVAL_HOOKS
+        value: "true"
+      - key: ADMIN_TOKEN
+        generateValue: true
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: tomato-redis
+          property: connectionString
+  - type: keyvalue
+    name: tomato-redis
+    plan: free
+    region: singapore
+    maxmemoryPolicy: noeviction  # counters must not disappear one by one; a full wipe is handled
+    ipAllowList: []              # private network only
