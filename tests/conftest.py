@@ -62,6 +62,7 @@ def upstream():
 def client(upstream):
     settings = Settings(
         database_url=os.environ.get("TEST_DATABASE_URL", "postgresql://postgres@localhost:5432/tomato_test"),
+        redis_url=os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15"),
         groq_api_key="test-groq", gemini_api_key="test-gemini",
         enable_eval_hooks=True, breaker_failure_threshold=3, breaker_cooldown_s=60,
     )

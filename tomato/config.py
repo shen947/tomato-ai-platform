@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     # Admin token protecting the control-plane API and admin UI.
     admin_token: str = "change-me"
 
+    # Requests per minute per key, for teams that have no limit of their own.
+    default_rpm: int = 600
+
     # Resilience knobs.
     provider_timeout_s: float = 20.0      # one attempt (for a stream: until its first chunk)
     request_deadline_s: float = 45.0      # all retries and fallbacks together
