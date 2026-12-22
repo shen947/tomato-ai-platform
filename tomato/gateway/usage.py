@@ -62,8 +62,11 @@ class Ledger:
         return task
 
     async def drain(self) -> None:
-        while self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
+        while tasks := list(self._tasks):
+            await asyncio.gather(*tasks, return_exceptions=True)
+            # Remove them here: awaiting finished tasks does not yield to the event loop, so
+            # their done-callbacks might never get to run and this would loop forever.
+            self._tasks.difference_update(tasks)
 
     async def insert(self, request_id: str, team_id: str, key_id: str, provider: str, model: str,
                      usage: Usage, cost_inr: float, kind: str = "chat") -> None:

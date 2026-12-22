@@ -1,11 +1,12 @@
 """Budgets and rate limits against a real Redis and Postgres."""
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import redis as sync_redis
 
 from tests.conftest import auth
-from tomato.gateway.usage import parse_usage
+from tomato.gateway.usage import Ledger, parse_usage
 
 BODY = {"model": "openai/gpt-oss-20b", "messages": [{"role": "user", "content": "hi"}]}
 COST = (10 * 0.075 + 5 * 0.30) * 92.5 / 1_000_000  # the fake provider reports 10 + 5 tokens
@@ -98,3 +99,15 @@ def test_thinking_tokens_are_billed():
     # Gemini style: 40 thinking tokens appear only in the total
     u = parse_usage({"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 55})
     assert (u.prompt_tokens, u.completion_tokens, u.total_tokens) == (10, 45, 55)
+
+
+def test_drain_returns_when_the_last_task_has_only_just_finished():
+    async def run():
+        ledger = Ledger(pool=None)
+        task = ledger.spawn(asyncio.sleep(0))
+        while not task.done():
+            await asyncio.sleep(0)
+        ledger._tasks.add(task)  # finished, but its done-callback has not removed it yet
+        await ledger.drain()
+        return len(ledger._tasks)
+    assert asyncio.run(run()) == 0
