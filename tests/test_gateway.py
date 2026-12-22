@@ -133,3 +133,17 @@ def test_tool_calls_pass_through(client, api_key, upstream):
 def test_models_endpoint(client, api_key):
     ids = [m["id"] for m in client.get("/v1/models", headers=auth(api_key)).json()["data"]]
     assert "auto" in ids and "groq/openai/gpt-oss-120b" in ids
+
+
+def test_keep_alive_window():
+    from datetime import datetime
+
+    from tomato.keepalive import awake_hours
+    assert [awake_hours(datetime(2027, 1, 5, h)) for h in (1, 2, 7, 8, 23)] == [True, False, False, True, True]
+
+
+def test_health_shows_the_providers_daily_quota(client, api_key, upstream):
+    upstream.headers = {"x-ratelimit-limit-requests": "1000", "x-ratelimit-remaining-requests": "998"}
+    client.post("/v1/chat/completions", json={"model": "openai/gpt-oss-20b", "messages": MSG}, headers=auth(api_key))
+    quota = client.get("/health").json()["providers"]["groq"]["quota"]
+    assert quota == {"openai/gpt-oss-20b": {"requests_per_day": "1000", "remaining": "998"}}

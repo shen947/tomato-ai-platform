@@ -113,6 +113,7 @@ class OpenAICompatProvider:
     def __init__(self, name: str, base_url: str, api_key: str, timeout_s: float = 30.0,
                  transport: httpx.AsyncBaseTransport | None = None):
         self.name = name
+        self.quota: dict[str, dict[str, str]] = {}  # model -> daily request quota, if reported
         self.client = httpx.AsyncClient(
             base_url=base_url.rstrip("/") + "/",
             headers={"Authorization": f"Bearer {api_key}"},
@@ -120,6 +121,13 @@ class OpenAICompatProvider:
             timeout=httpx.Timeout(timeout_s, connect=5.0),
             transport=transport,
         )
+
+    def _note_quota(self, model: str, resp: httpx.Response) -> None:
+        """Groq reports the daily request quota with every response; Gemini does not."""
+        limit = resp.headers.get("x-ratelimit-limit-requests")
+        if limit:
+            self.quota[model] = {"requests_per_day": limit,
+                                 "remaining": resp.headers.get("x-ratelimit-remaining-requests", "?")}
 
     async def _raise_for_status(self, resp: httpx.Response) -> None:
         if resp.status_code >= 400:
@@ -133,6 +141,7 @@ class OpenAICompatProvider:
             raise ProviderError(self.name, None, f"timeout: {e!r}") from e
         except httpx.TransportError as e:
             raise ProviderError(self.name, None, f"network: {e!r}") from e
+        self._note_quota(body["model"], resp)
         await self._raise_for_status(resp)
         try:
             return resp.json()
@@ -145,6 +154,7 @@ class OpenAICompatProvider:
         body = {**body, "stream": True, "stream_options": {"include_usage": True}}
         try:
             async with self.client.stream("POST", "chat/completions", json=body) as resp:
+                self._note_quota(body["model"], resp)
                 await self._raise_for_status(resp)
                 async for line in resp.aiter_lines():
                     if not line.startswith("data:"):

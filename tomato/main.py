@@ -1,6 +1,7 @@
 """App factory. In production one process hosts the gateway (data plane) and the control
 plane; they share nothing but Postgres/Redis, so they can be split into separate services
 by mounting different routers (see ARCHITECTURE.md)."""
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -17,6 +18,7 @@ from .gateway.limits import Limiter
 from .gateway.providers import build_providers
 from .gateway.router import Router
 from .gateway.usage import Ledger
+from .keepalive import keep_awake
 
 
 def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
@@ -35,7 +37,10 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
         app.state.topic_guard = TopicGuard(app.state.router)
         app.state.ledger = Ledger(pool)
         app.state.limiter = Limiter(redis, app.state.ledger, settings.default_rpm)
+        pinger = asyncio.create_task(keep_awake(settings.render_external_url)) if settings.render_external_url else None
         yield
+        if pinger:
+            pinger.cancel()
         await app.state.ledger.drain()  # finish background writes before closing connections
         for p in providers.values():
             await p.aclose()
@@ -54,7 +59,8 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
     @app.get("/health")
     async def health(request: Request):
         r = request.app.state.router
-        return {"status": "ok", "providers": {n: b.snapshot() for n, b in r.breakers.items()}}
+        return {"status": "ok", "providers": {
+            n: {**b.snapshot(), "quota": getattr(r.providers[n], "quota", {})} for n, b in r.breakers.items()}}
 
     return app
 

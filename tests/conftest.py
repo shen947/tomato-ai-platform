@@ -20,6 +20,7 @@ class FakeUpstream:
 
     def __init__(self):
         self.script: dict[str, list[int]] = {"groq": [], "gemini": []}
+        self.headers: dict[str, str] = {}
         self.calls: list[tuple[str, dict]] = []
         self.replies: list[str] = []      # texts to answer with, in order (then the default)
         self.blocked_topic: str | None = None  # what the topic classifier answers
@@ -51,7 +52,7 @@ class FakeUpstream:
             ]
             sse = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
             return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
-        return httpx.Response(200, json={
+        return httpx.Response(200, headers=self.headers, json={
             "id": "cmpl-1", "object": "chat.completion", "model": body["model"],
             "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls" if body.get("tools") else "stop"}],
             "usage": usage})
