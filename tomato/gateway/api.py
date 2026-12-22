@@ -59,6 +59,7 @@ def route_headers(route: RouteResult) -> dict[str, str]:
         "x-tomato-model": route.model.model,
         "x-tomato-fallback": str(route.fallback).lower(),
         "x-tomato-attempts": str(len(route.attempts)),
+        "x-tomato-route": ", ".join(map(str, route.attempts)),
     }
 
 
@@ -128,7 +129,7 @@ async def chat_completions(request: Request, ctx: AuthContext = Depends(require_
         return openai_error(e.err.status or 400, f"Provider rejected the request: {e.err.message}",
                             "invalid_request_error")
     except AllProvidersFailed as e:
-        tried = ", ".join(f"{a.provider}/{a.model}:{a.outcome}" for a in e.attempts) or "none configured"
+        tried = ", ".join(map(str, e.attempts)) or "none configured"
         return openai_error(503, f"All providers failed ({tried}).", "provider_unavailable", "all_providers_failed")
     finally:
         if not meter.streaming:

@@ -19,12 +19,15 @@ For each candidate
 One deadline covers the whole walk, so a caller never waits for every timeout in turn.
 """
 import asyncio
+import logging
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
 from .providers import DEFAULT_CATALOG, ModelInfo, ProviderError, prepare_messages
 from .resilience import CircuitBreaker, LatencyTracker, backoff_delay
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -34,6 +37,13 @@ class Attempt:
     outcome: str  # ok | error | chaos | circuit_open
     status: int | None = None
     latency_ms: float = 0.0
+
+    def __str__(self) -> str:
+        """e.g. "gemini/gemini-3.8-flash:timeout:8000ms", for headers, errors and logs."""
+        if self.outcome in ("chaos", "circuit_open"):
+            return f"{self.provider}/{self.model}:{self.outcome}"
+        result = self.status if self.status is not None else "timeout"
+        return f"{self.provider}/{self.model}:{result}:{self.latency_ms:.0f}ms"
 
 
 @dataclass
@@ -198,6 +208,7 @@ class Router:
 
                 ms = (time.perf_counter() - started) * 1000
                 attempts.append(Attempt(model.provider, model.model, "error", err.status, ms))
+                log.warning("attempt failed: %s: %s", attempts[-1], err.message[:300])
                 if err.provider_unhealthy:
                     breaker.record_failure()
                 else:
