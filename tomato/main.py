@@ -11,6 +11,7 @@ from .controlplane import eval_hooks
 from .controlplane.store import ControlPlaneStore
 from .db import create_pool, run_migrations
 from .gateway import api as gateway_api
+from .gateway.guardrails import TopicGuard, install_log_redaction
 from .gateway.limits import Limiter
 from .gateway.providers import build_providers
 from .gateway.router import Router
@@ -22,6 +23,7 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        install_log_redaction()
         pool = await create_pool(settings.database_url)
         await run_migrations(pool)
         redis = Redis.from_url(settings.redis_url, socket_timeout=1, socket_connect_timeout=1)
@@ -29,6 +31,7 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
         app.state.settings = settings
         app.state.store = ControlPlaneStore(pool, settings.key_cache_ttl_s)
         app.state.router = Router(providers, settings)
+        app.state.topic_guard = TopicGuard(app.state.router)
         app.state.ledger = Ledger(pool)
         app.state.limiter = Limiter(redis, app.state.ledger, settings.default_rpm)
         yield

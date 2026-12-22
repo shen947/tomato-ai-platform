@@ -4,15 +4,28 @@ Migrations are plain .sql files applied in filename order. Each file is written 
 idempotent (CREATE ... IF NOT EXISTS), so running them on every start is safe.
 """
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import asyncpg
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 
 
+def clean_url(url: str) -> str:
+    """Neon's connection strings carry channel_binding, a libpq-only option that asyncpg would
+    pass on to the server as an unknown setting."""
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query) if k != "channel_binding"]
+    return urlunsplit(parts._replace(query=urlencode(query)))
+
+
 async def create_pool(database_url: str) -> asyncpg.Pool:
-    # Small pool: free-tier Postgres allows few connections.
-    return await asyncpg.create_pool(database_url, min_size=1, max_size=5)
+    return await asyncpg.create_pool(
+        clean_url(database_url),
+        min_size=0, max_size=5,               # free-tier Postgres allows few connections...
+        max_inactive_connection_lifetime=60,  # ...and suspends when idle, which kills open ones
+        statement_cache_size=0,               # prepared statements do not survive a PgBouncer pooler
+    )
 
 
 async def run_migrations(pool: asyncpg.Pool) -> None:

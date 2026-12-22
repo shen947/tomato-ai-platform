@@ -66,15 +66,15 @@ class Ledger:
             await asyncio.gather(*self._tasks, return_exceptions=True)
 
     async def insert(self, request_id: str, team_id: str, key_id: str, provider: str, model: str,
-                     usage: Usage, cost_inr: float) -> None:
+                     usage: Usage, cost_inr: float, kind: str = "chat") -> None:
         for attempt in range(3):
             try:
                 await self.pool.execute(
                     """INSERT INTO usage_ledger (request_id, team_id, key_id, provider, model,
-                                                 prompt_tokens, completion_tokens, cost_inr, estimated)
-                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (request_id) DO NOTHING""",
+                                                 prompt_tokens, completion_tokens, cost_inr, estimated, kind)
+                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (request_id) DO NOTHING""",
                     request_id, team_id, key_id, provider, model,
-                    usage.prompt_tokens, usage.completion_tokens, round(cost_inr, 8), usage.estimated)
+                    usage.prompt_tokens, usage.completion_tokens, round(cost_inr, 8), usage.estimated, kind)
                 return
             except (asyncpg.PostgresError, OSError) as e:
                 log.warning("ledger write %s failed (try %d): %s", request_id, attempt + 1, e)
@@ -87,6 +87,6 @@ class Ledger:
         row = await self.pool.fetchrow(
             """SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
                       COALESCE(SUM(cost_inr), 0) AS inr
-               FROM usage_ledger WHERE team_id = $1 AND created_at >= $2""",
+               FROM usage_ledger WHERE team_id = $1 AND created_at >= $2 AND kind = 'chat'""",
             team_id, month_start())
         return int(row["tokens"]), float(row["inr"])

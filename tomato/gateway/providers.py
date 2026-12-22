@@ -172,9 +172,9 @@ def build_providers(settings, transport: httpx.AsyncBaseTransport | None = None)
     providers: dict[str, OpenAICompatProvider] = {}
     if settings.groq_api_key:
         providers["groq"] = OpenAICompatProvider(
-            "groq", "https://api.groq.com/openai/v1", settings.groq_api_key, settings.provider_timeout_s, transport)
+            "groq", settings.groq_base_url, settings.groq_api_key, settings.provider_timeout_s, transport)
     if settings.gemini_api_key:
         providers["gemini"] = OpenAICompatProvider(
-            "gemini", "https://generativelanguage.googleapis.com/v1beta/openai", settings.gemini_api_key,
+            "gemini", settings.gemini_base_url, settings.gemini_api_key,
             settings.provider_timeout_s, transport)
     return providers

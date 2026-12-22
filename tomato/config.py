@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     # Real LLM providers (both expose OpenAI-compatible endpoints).
     groq_api_key: str = ""
     gemini_api_key: str = ""
+    # Overridable so that load tests can point the gateway at a local fake provider.
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
 
     # Test hooks the organisers' automated tests call (/api/eval/*).
     enable_eval_hooks: bool = False

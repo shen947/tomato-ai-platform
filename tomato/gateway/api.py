@@ -1,8 +1,9 @@
 """Data plane: the OpenAI-compatible HTTP surface (POST /v1/chat/completions).
 
 Hot path for one request:
-  auth (cached key lookup) -> limits (one Redis script) -> route + fallback -> provider call
-  -> settle the real usage in Redis -> response/stream back.
+  auth (cached key lookup) -> PII redaction -> limits (one Redis script) -> blocked topics
+  -> route + fallback -> provider call -> JSON-schema check -> settle the real usage in Redis
+  -> response/stream back.
 Anything slower (ledger rows, traces, analytics) happens OFF this path, in the background.
 """
 import asyncio
@@ -13,6 +14,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..controlplane.store import AuthContext
+from .guardrails import OutputSchema, redact_body
 from .limits import LimitExceeded, Reservation
 from .providers import ProviderError
 from .router import AllProvidersFailed, CallerError, RouteResult
@@ -70,6 +72,12 @@ async def chat_completions(request: Request, ctx: AuthContext = Depends(require_
     if not isinstance(body.get("messages"), list) or not body["messages"]:
         return openai_error(400, "'messages' must be a non-empty list.", "invalid_request_error")
 
+    try:
+        schema = OutputSchema.from_request(body)
+    except ValueError as e:
+        return openai_error(400, str(e), "invalid_request_error", "invalid_json_schema")
+
+    body, redacted = redact_body(body)  # from here on nobody sees the original text
     state = request.app.state
     chaos = parse_chaos(x_tomato_chaos)
     policy = ctx.team.routing_policy
@@ -87,14 +95,35 @@ async def chat_completions(request: Request, ctx: AuthContext = Depends(require_
     meter = Meter(state, ctx, reservation, body)
 
     try:
-        if body.get("stream"):
+        topic, decided_by = await state.topic_guard.check(
+            body["messages"], ctx.team.blocked_topics, chaos, meter.record_guardrail)
+        extra = {**meter.headers(), "x-tomato-topic-check": decided_by}
+        if redacted:
+            extra["x-tomato-redacted"] = ",".join(f"{kind}={n}" for kind, n in redacted.items())
+        if topic:
+            return openai_error(400, f"This request was blocked: the topic '{topic}' is not allowed for your team.",
+                                "policy_violation", "blocked_topic", extra)
+
+        if body.get("stream") and schema is None:
             chunks, route = await state.router.stream(body, policy, chaos)
             meter.streaming = True  # from here on _sse() settles it
             return StreamingResponse(_sse(chunks, route, meter, body), media_type="text/event-stream",
-                                     headers={**route_headers(route), **meter.headers(), "cache-control": "no-cache"})
+                                     headers={**route_headers(route), **extra, "cache-control": "no-cache"})
+
         data, route = await state.router.complete(body, policy, chaos)
+        if schema and (errors := schema.check(data)):
+            data, route, errors = await _repair(state, body, policy, chaos, meter, schema, data, route, errors)
+            extra["x-tomato-schema-repaired"] = str(not errors).lower()
+            if errors:
+                await meter.finish(route, parse_usage(data.get("usage")))  # the tokens were still used
+                return openai_error(502, "The model's reply did not match the JSON schema, even after one repair: "
+                                    + "; ".join(errors), "invalid_model_output", "schema_validation_failed", extra)
         cost = await meter.finish(route, parse_usage(data.get("usage")))
-        return JSONResponse(data, headers={**route_headers(route), **meter.headers(), "x-tomato-cost-inr": f"{cost:.8f}"})
+        meter.add_to_response(data)
+        extra = {**route_headers(route), **extra, "x-tomato-cost-inr": f"{cost:.8f}"}
+        if body.get("stream"):  # JSON must be checked as a whole, so it is streamed after the fact
+            return StreamingResponse(_replay(data, body), media_type="text/event-stream", headers=extra)
+        return JSONResponse(data, headers=extra)
     except CallerError as e:
         return openai_error(e.err.status or 400, f"Provider rejected the request: {e.err.message}",
                             "invalid_request_error")
@@ -106,6 +135,13 @@ async def chat_completions(request: Request, ctx: AuthContext = Depends(require_
             meter.release_if_unused()
 
 
+async def _repair(state, body, policy, chaos, meter, schema, data, route, errors):
+    """One automatic retry that shows the model its own reply and what is wrong with it."""
+    meter.add_call(route, parse_usage(data.get("usage")))
+    data, route = await state.router.complete(schema.repair_request(body, data, errors), policy, chaos)
+    return data, route, schema.check(data)
+
+
 class Meter:
     """Turns one reservation into exactly one settled amount, however the request ends."""
 
@@ -113,15 +149,36 @@ class Meter:
         self.state, self.ctx, self.reservation, self.body = state, ctx, reservation, body
         self.done = False
         self.streaming = False
+        self.earlier_usage, self.earlier_cost = Usage(), 0.0  # a first reply that needed repair
 
     def headers(self) -> dict[str, str]:
         return {"x-request-id": self.reservation.request_id,
                 "x-ratelimit-limit-requests": str(self.reservation.rpm_limit),
                 "x-ratelimit-remaining-requests": str(self.reservation.rpm_remaining)}
 
+    def add_call(self, route: RouteResult, usage: Usage | None) -> None:
+        usage = usage or self._estimate(0)
+        self.earlier_usage += usage
+        self.earlier_cost += route.model.cost_inr(usage.prompt_tokens, usage.completion_tokens)
+
+    def record_guardrail(self, route: RouteResult, usage: Usage) -> None:
+        """The topic check is the platform's cost: visible in the ledger, not in the budget."""
+        ledger, r = self.state.ledger, self.reservation
+        ledger.spawn(ledger.insert(
+            r.request_id + "_guard", r.team_id, self.ctx.key_id, route.model.provider, route.model.model,
+            usage, route.model.cost_inr(usage.prompt_tokens, usage.completion_tokens), kind="guardrail"))
+
+    def add_to_response(self, data: dict) -> None:
+        """After a repair the caller pays for two calls, so `usage` must show both."""
+        if self.earlier_usage.total_tokens:
+            total = self.earlier_usage + (parse_usage(data.get("usage")) or Usage())
+            data["usage"] = {"prompt_tokens": total.prompt_tokens, "completion_tokens": total.completion_tokens,
+                             "total_tokens": total.total_tokens}
+
     def _record(self, route: RouteResult, usage: Usage) -> tuple[float, asyncio.Task]:
         self.done = True
-        cost = route.model.cost_inr(usage.prompt_tokens, usage.completion_tokens)
+        cost = self.earlier_cost + route.model.cost_inr(usage.prompt_tokens, usage.completion_tokens)
+        usage = self.earlier_usage + usage
         ledger, r = self.state.ledger, self.reservation
         ledger.spawn(ledger.insert(r.request_id, r.team_id, self.ctx.key_id, route.model.provider,
                                    route.model.model, usage, cost))
@@ -142,9 +199,10 @@ class Meter:
         return Usage(estimate_prompt_tokens(self.body), output_chars // 4, estimated=True)
 
     def release_if_unused(self) -> None:
-        if not self.done:  # nothing was served, so nothing is owed
+        if not self.done:  # nothing was served, so only a failed repair can owe anything
             self.done = True
-            self.state.ledger.spawn(self.state.limiter.settle(self.reservation, 0, 0.0))
+            self.state.ledger.spawn(self.state.limiter.settle(
+                self.reservation, self.earlier_usage.total_tokens, self.earlier_cost))
 
 
 async def _sse(chunks, route: RouteResult, meter: Meter, body: dict):
@@ -168,6 +226,23 @@ async def _sse(chunks, route: RouteResult, meter: Meter, body: dict):
         yield "data: [DONE]\n\n"
     finally:
         meter.finish_in_background(route, usage, output_chars)
+
+
+async def _replay(data: dict, body: dict):
+    """A finished reply in streaming format, for clients that asked for both JSON and stream."""
+    base = {"id": data.get("id"), "object": "chat.completion.chunk", "created": data.get("created"),
+            "model": data.get("model")}
+    message, finish = data["choices"][0]["message"], data["choices"][0].get("finish_reason")
+    delta = {k: v for k, v in message.items() if k in ("role", "content", "tool_calls") and v is not None}
+    if "tool_calls" in delta:
+        delta["tool_calls"] = [{"index": i, **call} for i, call in enumerate(delta["tool_calls"])]
+    chunks = [{**base, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+              {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}]
+    if (body.get("stream_options") or {}).get("include_usage"):
+        chunks.append({**base, "choices": [], "usage": data.get("usage")})
+    for chunk in chunks:
+        yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+    yield "data: [DONE]\n\n"
 
 
 @router.get("/v1/usage")

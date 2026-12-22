@@ -21,6 +21,8 @@ class FakeUpstream:
     def __init__(self):
         self.script: dict[str, list[int]] = {"groq": [], "gemini": []}
         self.calls: list[tuple[str, dict]] = []
+        self.replies: list[str] = []      # texts to answer with, in order (then the default)
+        self.blocked_topic: str | None = None  # what the topic classifier answers
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         provider = HOST_TO_PROVIDER[request.url.host]
@@ -29,7 +31,9 @@ class FakeUpstream:
         status = self.script[provider].pop(0) if self.script[provider] else 200
         if status != 200:
             return httpx.Response(status, json={"error": {"message": f"{provider} says {status}"}})
-        text = f"hello from {provider}"
+        text = self.replies.pop(0) if self.replies else f"hello from {provider}"
+        if "content filter" in str(body["messages"][0].get("content")):
+            text = json.dumps({"topic": self.blocked_topic})
         usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
         if body.get("tools"):
             message = {"role": "assistant", "content": None, "tool_calls": [{
