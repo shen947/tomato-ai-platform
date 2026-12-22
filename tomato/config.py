@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     # Resilience knobs.
     provider_timeout_s: float = 20.0      # one attempt (for a stream: until its first chunk)
     request_deadline_s: float = 45.0      # all retries and fallbacks together
+    hedge_after_s: float = 6.0            # no complete answer yet: start the next model alongside
+    hedge_stream_after_s: float = 3.0     # same for streams, which should start quickly
+    max_parallel_attempts: int = 3
     max_attempts_per_model: int = 2
     breaker_failure_threshold: int = 5
     breaker_window_s: float = 30.0

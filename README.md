@@ -64,7 +64,9 @@ Neon. Design and trade-offs: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Feature status
 
-✅ = built and tested against fake providers. Not yet verified with real provider keys or deployed.
+✅ = tested against fake providers and checked on the live deployment with real models.
+
+Live: https://tomato-ai-platform-3y9b.onrender.com
 
 | ID | Feature | Status |
 |---|---|---|

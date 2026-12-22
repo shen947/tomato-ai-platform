@@ -4,6 +4,7 @@ by mounting different routers (see ARCHITECTURE.md)."""
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.responses import RedirectResponse
 from redis.asyncio import Redis
 
 from .config import Settings, get_settings
@@ -45,6 +46,10 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
     app.include_router(gateway_api.router)
     if settings.enable_eval_hooks:
         app.include_router(eval_hooks.router)
+
+    @app.get("/", include_in_schema=False)
+    async def home():
+        return RedirectResponse("/docs")  # until the admin UI takes this place
 
     @app.get("/health")
     async def health(request: Request):

@@ -46,6 +46,14 @@ to the back of the queue while the provider's other models stay in use.
 **A 400 gets one chance on the other provider.** "Bad key" and "model wrote an invalid tool call"
 also arrive as 400. Cost: a genuinely bad request makes one extra call.
 
+**Slow providers are hedged.** Measured on 22 December: Gemini's free tier answered in 0.6-8 s, with
+503s and stalls of 20 s in between. For auto-routed requests the next model therefore starts after
+3 s (stream) or 6 s (complete answer), and the first answer wins. Cost: the cancelled call may still
+be billed by the provider and is not in our ledger. Models requested by name are not hedged.
+
+**One last round ignores open breakers.** If every candidate failed, each is tried once more before
+the caller gets a 503. In a full outage this means a few extra calls per request.
+
 **Budgets use reservations.** `spent + reserved < budget` admits a request, and its real cost
 replaces the reservation afterwards. A burst cannot overshoot the budget; the last admitted
 request can, because its cost is only known afterwards.

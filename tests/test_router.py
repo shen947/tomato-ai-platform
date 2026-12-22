@@ -111,3 +111,65 @@ def test_announced_price_rise_applies_from_its_date():
     flash = next(m for m in DEFAULT_CATALOG if m.model == "gemini-3.8-flash")
     before = flash.cost_inr(1_000_000, 0, on=date(2026, 12, 31))
     assert flash.cost_inr(1_000_000, 0, on=date(2027, 1, 1)) == pytest.approx(before * 2)
+
+
+AUTO = {**BODY, "model": "auto"}
+
+
+def test_slow_model_is_hedged_and_the_loser_is_cancelled():
+    cancelled = []
+
+    async def slow():
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    async def run():
+        groq = StubProvider("groq", slow)
+        r = make(groq, StubProvider("gemini"), hedge_after_s=0.05)
+        # groq has two models, so two walkers hang there before the third reaches gemini
+        return await r.complete(AUTO, "cheapest", set())
+    started = time.monotonic()
+    data, route = asyncio.run(run())
+    assert data["served_by"] == "gemini" and time.monotonic() - started < 1
+    assert len(cancelled) == 2 and [a.outcome for a in route.attempts].count("abandoned") == 2
+
+
+def test_model_requested_by_name_is_not_hedged():
+    async def slowish():
+        await asyncio.sleep(0.2)
+
+    async def run():
+        r = make(StubProvider("groq", slowish), StubProvider("gemini"), hedge_after_s=0.02)
+        return await r.complete(BODY, "cheapest", set())
+    data, route = asyncio.run(run())
+    assert data["served_by"] == "groq" and len(route.attempts) == 1
+
+
+def test_last_round_rescues_a_request_when_the_only_provider_left_was_shaky():
+    """What we saw live: Groq off (chaos), Gemini answering 503 several times in a row."""
+    async def run():
+        gemini = StubProvider("gemini")
+
+        async def shaky():
+            if gemini.calls <= 6:  # all three models, both tries
+                raise ProviderError("gemini", 503, "overloaded")
+        gemini.behave = shaky
+        r = make(StubProvider("groq"), gemini, breaker_failure_threshold=5)
+        data, _ = await r.complete(AUTO, "cheapest", {"groq"})
+        return data, r.breakers["gemini"].state
+    data, state = asyncio.run(run())
+    assert data["served_by"] == "gemini" and state == BreakerState.OPEN
+
+
+def test_client_disconnect_cancels_every_walker():
+    async def run():
+        r = make(StubProvider("groq", hang), StubProvider("gemini", hang), hedge_after_s=0.02)
+        request = asyncio.create_task(r.complete(AUTO, "cheapest", set()))
+        await asyncio.sleep(0.1)
+        request.cancel()
+        await asyncio.gather(request, return_exceptions=True)
+        return len(asyncio.all_tasks()) - 1
+    assert asyncio.run(run()) == 0
