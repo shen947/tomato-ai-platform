@@ -107,7 +107,8 @@ async def chat_completions(request: Request, ctx: AuthContext = Depends(require_
             return openai_error(400, f"This request was blocked: the topic '{topic}' is not allowed for your team.",
                                 "policy_violation", "blocked_topic", extra)
 
-        found = await state.cache.lookup(ctx.team, body, redacted, chaos, x_tomato_cache, meter.record_embedding)
+        found = await state.cache.lookup(ctx.team, body, redacted, chaos, x_tomato_cache,
+                                         meter.record_embedding, meter.record_judge)
         extra["x-tomato-cache"] = found.status
         if found.similarity is not None:
             extra["x-tomato-cache-similarity"] = f"{found.similarity:.4f}"
@@ -178,11 +179,18 @@ class Meter:
         self.earlier_cost += route.model.cost_inr(usage.prompt_tokens, usage.completion_tokens)
 
     def record_guardrail(self, route: RouteResult, usage: Usage) -> None:
-        """The topic check is the platform's cost: visible in the ledger, not in the budget."""
+        self._record_platform_call(route, usage, "guardrail")
+
+    def record_judge(self, route: RouteResult, usage: Usage) -> None:
+        self._record_platform_call(route, usage, "cache_judge")
+
+    def _record_platform_call(self, route: RouteResult, usage: Usage, kind: str) -> None:
+        """Topic checks and cache judgements are the platform's cost: visible in the ledger, but
+        not charged to the team's budget."""
         ledger, r = self.state.ledger, self.reservation
         ledger.spawn(ledger.insert(
-            r.request_id + "_guard", r.team_id, self.ctx.key_id, route.model.provider, route.model.model,
-            usage, route.model.cost_inr(usage.prompt_tokens, usage.completion_tokens), kind="guardrail"))
+            f"{r.request_id}_{kind}", r.team_id, self.ctx.key_id, route.model.provider, route.model.model,
+            usage, route.model.cost_inr(usage.prompt_tokens, usage.completion_tokens), kind=kind))
 
     def record_embedding(self, tokens: int) -> None:
         """Platform cost as well: the team pays for answers, not for our cache lookups."""

@@ -37,7 +37,7 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
         app.state.router = Router(providers, settings)
         app.state.topic_guard = TopicGuard(app.state.router)
         app.state.embedder = Embedder(providers, settings.embedding_timeout_s)
-        app.state.cache = SemanticCache(pool, app.state.embedder, settings)
+        app.state.cache = SemanticCache(pool, app.state.embedder, app.state.router, settings)
         app.state.ledger = Ledger(pool)
         app.state.limiter = Limiter(redis, app.state.ledger, settings.default_rpm)
         pinger = asyncio.create_task(keep_awake(settings.render_external_url)) if settings.render_external_url else None

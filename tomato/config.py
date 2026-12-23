@@ -30,7 +30,8 @@ class Settings(BaseSettings):
     default_rpm: int = 600
 
     # Semantic cache defaults; teams can override threshold and TTL.
-    cache_threshold: float = 0.92
+    cache_threshold: float = 0.78         # similar enough to consider
+    cache_auto_accept: float = 0.90       # similar enough to serve without asking the judge
     cache_ttl_s: int = 86400
     cache_db_timeout_s: float = 0.8       # slower than this and we go to the model instead
     embedding_timeout_s: float = 2.0

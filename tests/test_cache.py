@@ -162,3 +162,23 @@ def test_hook_teams_with_a_budget_have_no_cache(client):
     key = new_team(client, budget_inr=0.0003)
     codes = [ask(client, key, "Say hi").status_code for _ in range(3)]
     assert codes[0] == 200 and codes[-1] == 429
+
+
+def test_judge_decides_between_the_two_thresholds(client, upstream):
+    key = new_team(client, cache_threshold=0.6)
+    ask(client, key, "How do I reset the password of my account")
+    upstream.judge_says = '{"same": false}'
+    r = ask(client, key, "How do I reset the password")
+    assert status(r) == "miss" and r.headers["x-tomato-cache-rejected"] == "judge"
+    upstream.judge_says = "no idea"  # unusable answer counts as no
+    assert status(ask(client, key, "How do I reset password of my account please")) == "miss"
+    upstream.judge_says = '{"same": true}'
+    assert status(ask(client, key, "reset the password: how do I")) in ("hit_exact", "hit_semantic")
+    assert client.get("/v1/usage", headers=auth(key)).json()["tokens_used"] == 45  # judge calls are not billed
+
+
+def test_judge_is_not_asked_when_a_detail_already_differs(client, upstream):
+    key = new_team(client, cache_threshold=0.5)
+    ask(client, key, "Can I get a refund for a pizza of 500 rupees")
+    ask(client, key, "Can I get a refund for a pizza of 900 rupees")
+    assert upstream.judged == []

@@ -31,6 +31,8 @@ class FakeUpstream:
     def __init__(self):
         self.script: dict[str, list[int]] = {"groq": [], "gemini": []}
         self.finish_reason = "stop"
+        self.judge_says = '{"same": true}'
+        self.judged: list[dict] = []
         self.synonyms: dict[str, str] = {}
         self.embedding_calls: list[list[str]] = []
         self.embeddings_status = 200
@@ -56,6 +58,9 @@ class FakeUpstream:
         if "content filter" in str(body["messages"][0].get("content")):
             text = json.dumps({"topic": self.blocked_topic})
         usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        if "cache judge" in str(body["messages"][0].get("content")):
+            self.judged.append(json.loads(body["messages"][1]["content"]))
+            text = self.judge_says
         if body.get("tools"):
             message = {"role": "assistant", "content": None, "tool_calls": [{
                 "id": "call_1", "type": "function",
