@@ -29,6 +29,12 @@ class Settings(BaseSettings):
     # Requests per minute per key, for teams that have no limit of their own.
     default_rpm: int = 600
 
+    # Semantic cache defaults; teams can override threshold and TTL.
+    cache_threshold: float = 0.92
+    cache_ttl_s: int = 86400
+    cache_db_timeout_s: float = 0.8       # slower than this and we go to the model instead
+    embedding_timeout_s: float = 2.0
+
     # Set by Render itself; turns on the daytime keep-alive (see keepalive.py).
     render_external_url: str = ""
 

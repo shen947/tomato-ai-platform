@@ -2,7 +2,7 @@
 
 Hot path for one request:
   auth (cached key lookup) -> PII redaction -> limits (one Redis script) -> blocked topics
-  -> route + fallback -> provider call -> JSON-schema check -> settle the real usage in Redis
+  -> semantic cache -> route + fallback -> provider call -> JSON-schema check -> settle the real usage in Redis
   -> response/stream back.
 Anything slower (ledger rows, traces, analytics) happens OFF this path, in the background.
 """
@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..controlplane.store import AuthContext
+from .cache import EMBEDDING_MODEL, Lookup, cacheable_answer
 from .guardrails import OutputSchema, redact_body
 from .limits import LimitExceeded, Reservation
 from .providers import ProviderError
@@ -65,7 +66,8 @@ def route_headers(route: RouteResult) -> dict[str, str]:
 
 @router.post("/v1/chat/completions")
 async def chat_completions(request: Request, ctx: AuthContext = Depends(require_key),
-                           x_tomato_chaos: str | None = Header(default=None)):
+                           x_tomato_chaos: str | None = Header(default=None),
+                           x_tomato_cache: str | None = Header(default=None)):
     try:
         body = await request.json()
     except json.JSONDecodeError:
@@ -105,10 +107,22 @@ async def chat_completions(request: Request, ctx: AuthContext = Depends(require_
             return openai_error(400, f"This request was blocked: the topic '{topic}' is not allowed for your team.",
                                 "policy_violation", "blocked_topic", extra)
 
+        found = await state.cache.lookup(ctx.team, body, redacted, chaos, x_tomato_cache, meter.record_embedding)
+        extra["x-tomato-cache"] = found.status
+        if found.similarity is not None:
+            extra["x-tomato-cache-similarity"] = f"{found.similarity:.4f}"
+        if found.rejected_by:
+            extra["x-tomato-cache-rejected"] = found.rejected_by
+        if found.answer:  # costs nothing: the reservation is released below
+            extra |= {"x-tomato-provider": "cache", "x-tomato-model": str(found.answer.get("model")), "x-tomato-cost-inr": "0"}
+            if body.get("stream"):
+                return StreamingResponse(_replay(found.answer, body), media_type="text/event-stream", headers=extra)
+            return JSONResponse(found.answer, headers=extra)
+
         if body.get("stream") and schema is None:
             chunks, route = await state.router.stream(body, policy, chaos)
             meter.streaming = True  # from here on _sse() settles it
-            return StreamingResponse(_sse(chunks, route, meter, body), media_type="text/event-stream",
+            return StreamingResponse(_sse(chunks, route, meter, body, found), media_type="text/event-stream",
                                      headers={**route_headers(route), **extra, "cache-control": "no-cache"})
 
         data, route = await state.router.complete(body, policy, chaos)
@@ -121,6 +135,7 @@ async def chat_completions(request: Request, ctx: AuthContext = Depends(require_
                                     + "; ".join(errors), "invalid_model_output", "schema_validation_failed", extra)
         cost = await meter.finish(route, parse_usage(data.get("usage")))
         meter.add_to_response(data)
+        meter.remember(found, data)
         extra = {**route_headers(route), **extra, "x-tomato-cost-inr": f"{cost:.8f}"}
         if body.get("stream"):  # JSON must be checked as a whole, so it is streamed after the fact
             return StreamingResponse(_replay(data, body), media_type="text/event-stream", headers=extra)
@@ -169,6 +184,17 @@ class Meter:
             r.request_id + "_guard", r.team_id, self.ctx.key_id, route.model.provider, route.model.model,
             usage, route.model.cost_inr(usage.prompt_tokens, usage.completion_tokens), kind="guardrail"))
 
+    def record_embedding(self, tokens: int) -> None:
+        """Platform cost as well: the team pays for answers, not for our cache lookups."""
+        ledger, r = self.state.ledger, self.reservation
+        ledger.spawn(ledger.insert(r.request_id + "_embed", r.team_id, self.ctx.key_id, EMBEDDING_MODEL.provider,
+                                   EMBEDDING_MODEL.model, Usage(tokens, 0), EMBEDDING_MODEL.cost_inr(tokens, 0),
+                                   kind="embedding"))
+
+    def remember(self, found: Lookup, data: dict) -> None:
+        if found.storable and (answer := cacheable_answer(data)):
+            self.state.ledger.spawn(self.state.cache.store(self.ctx.team, found, answer))
+
     def add_to_response(self, data: dict) -> None:
         """After a repair the caller pays for two calls, so `usage` must show both."""
         if self.earlier_usage.total_tokens:
@@ -206,16 +232,23 @@ class Meter:
                 self.reservation, self.earlier_usage.total_tokens, self.earlier_cost))
 
 
-async def _sse(chunks, route: RouteResult, meter: Meter, body: dict):
+async def _sse(chunks, route: RouteResult, meter: Meter, body: dict, found: Lookup):
     """Relays provider chunks as server-sent events and meters them. We always ask providers for
     usage, but like OpenAI we only pass the usage-only chunk on if the client asked for it."""
     wants_usage = bool((body.get("stream_options") or {}).get("include_usage"))
     usage, output_chars = None, 0
+    text, finish_reason, last = [], None, {}  # collected for the cache
     try:
         try:
             async for chunk in chunks:
                 usage = parse_usage(chunk.get("usage")) or usage
+                last = chunk if chunk.get("choices") else last
                 for choice in chunk.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    text.append(delta.get("content") or "")
+                    finish_reason = choice.get("finish_reason") or finish_reason
+                    if delta.get("tool_calls"):
+                        finish_reason = "tool_calls"
                     output_chars += len(json.dumps(choice.get("delta") or {}, ensure_ascii=False))
                 if chunk.get("choices") or wants_usage:
                     yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
@@ -223,7 +256,13 @@ async def _sse(chunks, route: RouteResult, meter: Meter, body: dict):
             log.warning("stream %s interrupted: %s", meter.reservation.request_id, e)
             err = {"error": {"message": "The provider's stream was interrupted.", "type": "provider_error"}}
             yield f"data: {json.dumps(err)}\n\n"
+            finish_reason = "error"
         await meter.finish(route, usage, output_chars)
+        meter.remember(found, {
+            "id": last.get("id"), "created": last.get("created"), "model": last.get("model"),
+            "choices": [{"message": {"content": "".join(text)}, "finish_reason": finish_reason}],
+            "usage": usage and {"prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens,
+                                "total_tokens": usage.total_tokens}})
         yield "data: [DONE]\n\n"
     finally:
         meter.finish_in_background(route, usage, output_chars)
@@ -244,6 +283,43 @@ async def _replay(data: dict, body: dict):
     for chunk in chunks:
         yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
     yield "data: [DONE]\n\n"
+
+
+@router.post("/v1/embeddings")
+async def embeddings(request: Request, ctx: AuthContext = Depends(require_key)):
+    """OpenAI-compatible embeddings, with the same redaction, limits and metering as chat."""
+    state = request.app.state
+    try:
+        body = await request.json()
+        texts = [body["input"]] if isinstance(body["input"], str) else body["input"]
+        if not 1 <= len(texts) <= 100 or not all(isinstance(t, str) and t for t in texts):
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        return openai_error(400, "'input' must be a text or a list of 1 to 100 texts.", "invalid_request_error")
+    clean, _ = redact_body({"messages": texts})
+    est = sum(len(t) for t in texts) // 4 + 1
+    try:
+        reservation = await state.limiter.admit(ctx, est, EMBEDDING_MODEL.cost_inr(est, 0))
+    except LimitExceeded as e:
+        return openai_error(429, e.message, "rate_limit_error", e.code,
+                            {"retry-after": str(e.retry_after)} if e.retry_after else None)
+    meter = Meter(state, ctx, reservation, body)
+    try:
+        vectors, tokens = await state.embedder.embed(clean["messages"])
+        await meter.finish(RouteResult(EMBEDDING_MODEL, EMBEDDING_MODEL), Usage(tokens, 0))
+    except ProviderError as e:
+        return openai_error(503, f"Embeddings are unavailable: {e.message[:200]}", "provider_unavailable")
+    finally:
+        meter.release_if_unused()
+    return JSONResponse({"object": "list", "model": EMBEDDING_MODEL.model,
+                         "data": [{"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vectors)],
+                         "usage": {"prompt_tokens": tokens, "total_tokens": tokens}}, headers=meter.headers())
+
+
+@router.delete("/v1/cache")
+async def clear_cache(request: Request, ctx: AuthContext = Depends(require_key)):
+    """Empties the calling team's cache, for example after a prompt change or a bad answer."""
+    return {"deleted": await request.app.state.cache.clear(ctx.team.id)}
 
 
 @router.get("/v1/usage")

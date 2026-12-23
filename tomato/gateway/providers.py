@@ -155,6 +155,17 @@ class OpenAICompatProvider:
         except ValueError as e:  # e.g. an HTML error page with status 200
             raise ProviderError(self.name, 502, "response was not JSON") from e
 
+    async def embeddings(self, body: dict) -> dict:
+        try:
+            resp = await self.client.post("embeddings", json=body)
+        except httpx.HTTPError as e:
+            raise ProviderError(self.name, None, f"network: {e!r}") from e
+        await self._raise_for_status(resp)
+        try:
+            return resp.json()
+        except ValueError as e:
+            raise ProviderError(self.name, 502, "response was not JSON") from e
+
     async def stream(self, body: dict) -> AsyncIterator[dict]:
         """Yields parsed chunk dicts. Raises ProviderError *before the first yield* if the
         provider rejects the request, so the caller can still fall back at that point."""

@@ -13,6 +13,7 @@ from .controlplane import eval_hooks
 from .controlplane.store import ControlPlaneStore
 from .db import create_pool, run_migrations
 from .gateway import api as gateway_api
+from .gateway.cache import Embedder, SemanticCache
 from .gateway.guardrails import TopicGuard, install_log_redaction
 from .gateway.limits import Limiter
 from .gateway.providers import build_providers
@@ -35,6 +36,8 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
         app.state.store = ControlPlaneStore(pool, settings.key_cache_ttl_s)
         app.state.router = Router(providers, settings)
         app.state.topic_guard = TopicGuard(app.state.router)
+        app.state.embedder = Embedder(providers, settings.embedding_timeout_s)
+        app.state.cache = SemanticCache(pool, app.state.embedder, settings)
         app.state.ledger = Ledger(pool)
         app.state.limiter = Limiter(redis, app.state.ledger, settings.default_rpm)
         pinger = asyncio.create_task(keep_awake(settings.render_external_url)) if settings.render_external_url else None

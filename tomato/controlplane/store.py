@@ -29,6 +29,9 @@ class Team:
     budget_inr: float | None = None
     token_budget: int | None = None
     blocked_topics: list[str] = field(default_factory=list)
+    cache_enabled: bool = True
+    cache_threshold: float | None = None
+    cache_ttl_s: int | None = None
 
 
 @dataclass
@@ -46,6 +49,9 @@ def _row_to_team(row) -> Team:
         budget_inr=float(row["budget_inr"]) if row["budget_inr"] is not None else None,
         token_budget=row["token_budget"],
         blocked_topics=list(row["blocked_topics"] or []),
+        cache_enabled=row["cache_enabled"],
+        cache_threshold=row["cache_threshold"],
+        cache_ttl_s=row["cache_ttl_s"],
     )
 
 
@@ -63,14 +69,19 @@ class ControlPlaneStore:
         budget_inr: float | None = None,
         token_budget: int | None = None,
         blocked_topics: list[str] | None = None,
+        cache_enabled: bool = True,
+        cache_threshold: float | None = None,
+        cache_ttl_s: int | None = None,
     ) -> Team:
         if routing_policy not in VALID_POLICIES:
             raise ValueError(f"routing_policy must be one of {sorted(VALID_POLICIES)}")
         team_id = "team_" + uuid.uuid4().hex[:12]
         row = await self.pool.fetchrow(
-            """INSERT INTO teams (id, name, routing_policy, rpm_limit, budget_inr, token_budget, blocked_topics)
-               VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *""",
+            """INSERT INTO teams (id, name, routing_policy, rpm_limit, budget_inr, token_budget, blocked_topics,
+                                  cache_enabled, cache_threshold, cache_ttl_s)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *""",
             team_id, name, routing_policy, rpm_limit, budget_inr, token_budget, blocked_topics or [],
+            cache_enabled, cache_threshold, cache_ttl_s,
         )
         return _row_to_team(row)
 
