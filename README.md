@@ -26,7 +26,7 @@ curl localhost:8000/v1/chat/completions -H "Authorization: Bearer $KEY" \
 
 Every response carries routing headers: `x-tomato-provider`, `x-tomato-model`,
 `x-tomato-fallback`, `x-tomato-attempts`, plus `x-tomato-cost-inr`, `x-tomato-redacted`,
-`x-tomato-topic-check` and `x-tomato-schema-repaired` where they apply.
+`x-tomato-topic-check`, `x-tomato-cache` and `x-tomato-schema-repaired` where they apply.
 
 | Error | Status | `error.code` |
 |---|---|---|
@@ -45,6 +45,22 @@ pytest -q
 
 Tests use a real Postgres and Redis, and fake Groq/Gemini upstreams (`httpx.MockTransport`), so
 fallback, chaos and circuit-breaker behaviour is tested without spending tokens.
+
+## Semantic cache
+
+A repeated question is answered without calling a model. `x-tomato-cache` says what happened:
+`hit_exact`, `hit_semantic`, `miss` or `bypass:<reason>`. A hit costs the team nothing; its `usage`
+block repeats the numbers of the original answer. Send `X-Tomato-Cache: bypass` to always reach a
+model, or `DELETE /v1/cache` to empty your team's cache. Personal data, tools, time-sensitive
+questions and requests with the chaos header are never cached.
+
+Teams created through `POST /api/eval/team` **with a `budget_inr`** start with the cache off:
+otherwise a budget test that repeats one prompt would never use its budget up.
+
+## Run every service separately
+
+`docker compose up --build` starts the gateway, the trace worker, Postgres and Redis as separate
+services (written for this, not yet tried on a machine with Docker).
 
 ## Deploy
 
@@ -73,12 +89,17 @@ Live: https://tomato-ai-platform-3y9b.onrender.com
 | M1 | Gateway: SSE streaming, tool calls, 2 providers, per-team keys | ✅ |
 | M2 | Routing policies (cheapest / fastest / quality), retries + backoff, fallback on 429/5xx/timeout, circuit breaker | ✅ |
 | M3 | Budgets (tokens + ₹) and per-key RPM, usage ledger, `GET /v1/usage` | ✅ |
-| M4 | Semantic cache | ⏳ |
+| M4 | Semantic cache: per team, configurable threshold and TTL, hit rate on the dashboard | ✅ |
 | M5 | Guardrails: PII redaction (provider and logs), blocked topics, JSON-schema repair | ✅ |
 | M6 | Prompt registry and evals | ⏳ |
-| M7 | Async traces and dashboard | ⏳ |
+| M7 | A trace per request through a queue, dashboard with p50/p95, error rate and spend by team | ✅ |
 | M8 | Refund agent | ⏳ |
 | G1–G3, bonus | Admin UI, load test, shadow traffic, MCP | ⏳ |
+
+## Dashboard
+
+`/dashboard` needs no login on the demo deployment (`PUBLIC_DASHBOARD=true`). It shows numbers and
+trace metadata; prompt and answer previews need the admin token, even though they are redacted.
 
 ## Test logins
 
@@ -90,3 +111,4 @@ To be added with the admin UI.
 |---|---|---|---|
 | 21 Dec | Claude | Read the brief, proposed the stack, wrote the gateway, router, circuit breaker and tests | Chose Python/FastAPI, the providers and the hosting |
 | 22 Dec | Claude | Reviewed the Day 1 design at my request, fixed what it found, wrote budgets, guardrails and tests | Asked for the design review before building further |
+| 23 Dec | Claude | Wrote the semantic cache, tracing, trace worker, dashboard and tests; calibrated the cache with 28 real question pairs | Chose to stay on free tiers, which shaped the cache and the single container |

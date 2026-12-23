@@ -1,6 +1,6 @@
 # Architecture
 
-Status: Day 2. Sections marked *planned* are designed but not built.
+Status: Day 3. Sections marked *planned* are designed but not built.
 
 ## Request path
 
@@ -10,18 +10,20 @@ flowchart LR
   A --> P[PII redaction]
   P --> L[Limits<br/>1 Redis script]
   L --> T[Blocked topics<br/>keywords, then small LLM]
-  T --> R[Router<br/>policy, breaker, retries]
+  T --> K[Semantic cache<br/>pgvector]
+  K -- hit --> C
+  K -- miss --> R[Router<br/>policy, breaker, retries]
   R --> G1[Groq]
   R --> G2[Gemini]
   R --> J[JSON-schema check<br/>max. 1 repair]
   J --> S[Settle usage in Redis]
   S --> C
   S -. background .-> DB[(Postgres ledger)]
-  S -. planned .-> Q[Queue] -.-> TR[(Trace store)]
+  S -. background .-> Q[Redis stream] -.-> W[Trace worker] -.-> TR[(Traces in Postgres)] --> D[Dashboard]
 ```
 
-**The hot path ends when the real usage has been settled in Redis.** Ledger rows are written by
-background tasks. Traces will go through a queue (planned, Day 3).
+**The hot path ends when the real usage has been settled in Redis.** Ledger rows and new cache
+entries are written by background tasks. Traces go to a Redis stream; a separate process stores them.
 
 ## Data model
 
@@ -29,7 +31,9 @@ background tasks. Traces will go through a queue (planned, Day 3).
 |---|---|
 | `teams` | Routing policy, requests per minute, ₹ and token budgets, blocked topics |
 | `api_keys` | SHA-256 hash of each key; the plain key is shown once |
-| `usage_ledger` | One row per completed request; the source of truth for spend. `kind='guardrail'` rows are the platform's own topic checks and do not count towards a team's budget |
+| `semantic_cache` | Question, embedding, answer, team, context hash, expiry |
+| `traces` | One row per request, including refused ones; kept for 14 days |
+| `usage_ledger` | One row per completed request; the source of truth for spend. `kind='guardrail'` and other non-`chat` rows are the platform's own calls (topic checks, embeddings, cache checks) and do not count towards a team's budget |
 
 Redis holds only what can be lost: the per-minute windows, open reservations, and a running
 total per team and month that is rebuilt from the ledger when missing.
@@ -61,6 +65,29 @@ request can, because its cost is only known afterwards.
 **Redis down: degrade, do not fail.** Requests per minute are counted per process and budgets are
 read from Postgres. With several instances the per-minute limit is then looser.
 
+**How the cache avoids a wrong answer.** With real embeddings (gemini-embedding-001, 28 pairs),
+questions with the same meaning scored 0.73-0.89 and dangerous lookalikes 0.64-0.92. The ranges
+overlap, so no threshold is safe and similarity only nominates a candidate:
+
+1. Never cached: personal data (after redaction, questions about two customers read the same),
+   tools, time-sensitive questions, simulated outages.
+2. Team, system prompt, earlier turns, model and settings must be identical. Only the last question
+   is compared by meaning.
+3. Similarity of at least 0.78 (per team), then a check that numbers, IDs, names, negation and
+   opposites agree and that no single word was swapped (France/Germany).
+4. Below 0.90 a small model must confirm that one answer fits both questions. Any doubt is a miss.
+
+What can still go wrong: a lookalike above 0.90 that differs in a way step 3 does not know. A team
+can raise its threshold, empty its cache or bypass it per request. Cost of being careful: a
+confirmed hit takes about as long as a short answer; it saves money more than time.
+
+**No vector index.** A search covers one team and one context, so an exact scan is small. An
+approximate index with a filter could miss matches. At very large caches this needs partitioning.
+
+**Traces are at least once, and may be dropped.** The worker acknowledges after the commit, and the
+primary key ignores duplicates. If Redis is down or 5,000 traces are waiting, traces are lost
+before a request is slowed down. Money is not affected: the ledger does not use this queue.
+
 **PII redaction is one-way.** Real values are not put back into the answer. Agents must therefore
 look customers up by order ID, not by phone number. Patterns ignore checksums on purpose: hiding a
 mistyped ID is harmless, leaking it is not. A bare 10-digit number starting with 6-9 is treated as
@@ -86,6 +113,11 @@ the response header says `x-tomato-topic-check: degraded`.
 
 ## Services
 
-Today one process serves the gateway and the test hooks. Next (Day 3): the trace worker, and later
-the eval runner, as separate processes with their own entry points; the free hosting plan runs them
-in one container.
+| Process | Entry point | Talks to |
+|---|---|---|
+| Gateway, control-plane API, dashboard | `uvicorn tomato.main:app` | Providers, Redis, Postgres |
+| Trace worker | `python -m tomato.workers.traces` | Redis, Postgres |
+| Eval runner | *planned* | Gateway, Postgres |
+
+`docker-compose.yml` runs them as separate services. The free hosting plan has no background
+workers, so there `start.sh` runs both processes in one container and restarts the worker if it dies.
