@@ -4,21 +4,23 @@ Hot path for one request:
   auth (cached key lookup) -> PII redaction -> limits (one Redis script) -> blocked topics
   -> semantic cache -> route + fallback -> provider call -> JSON-schema check -> settle the real usage in Redis
   -> response/stream back.
-Anything slower (ledger rows, traces, analytics) happens OFF this path, in the background.
+Anything slower (ledger rows, storing cache entries, traces) happens OFF this path, in the background.
 """
 import asyncio
 import json
 import logging
+import time
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..controlplane.store import AuthContext
 from .cache import EMBEDDING_MODEL, Lookup, cacheable_answer
-from .guardrails import OutputSchema, redact_body
-from .limits import LimitExceeded, Reservation
+from .guardrails import OutputSchema, message_text, redact_body, user_text
+from .limits import LimitExceeded, Reservation, new_request_id
 from .providers import ProviderError
 from .router import AllProvidersFailed, CallerError, RouteResult
+from .tracing import Trace
 from .usage import Usage, estimate_prompt_tokens, parse_usage
 
 log = logging.getLogger(__name__)
@@ -32,6 +34,7 @@ def openai_error(status: int, message: str, err_type: str, code: str | None = No
 
 
 async def require_key(request: Request, authorization: str | None = Header(default=None)) -> AuthContext:
+    request.state.started = time.perf_counter()
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(401, "Missing API key. Send 'Authorization: Bearer <key>'.")
     ctx = await request.app.state.store.authenticate(authorization[7:].strip())
@@ -82,8 +85,30 @@ async def chat_completions(request: Request, ctx: AuthContext = Depends(require_
 
     body, redacted = redact_body(body)  # from here on nobody sees the original text
     state = request.app.state
-    chaos = parse_chaos(x_tomato_chaos)
+    trace = Trace(ctx.team.id, ctx.key_id, ctx.team.routing_policy, body.get("model"), bool(body.get("stream")),
+                  request.state.started, redacted=redacted, input_preview=user_text(body["messages"]))
+    try:
+        response = await _serve(state, ctx, body, schema, redacted, parse_chaos(x_tomato_chaos), x_tomato_cache, trace)
+        trace.status = response.status_code
+        return response
+    except asyncio.CancelledError:
+        trace.client_gone = True
+        raise
+    except Exception:
+        trace.status, trace.error_code = 500, "internal_error"
+        raise
+    finally:
+        if not trace.handed_over:
+            state.tracer.emit(trace)
+
+
+async def _serve(state, ctx: AuthContext, body: dict, schema: OutputSchema | None, redacted: dict, chaos: set[str],
+                 cache_header: str | None, trace: Trace):
     policy = ctx.team.routing_policy
+
+    def fail(status: int, message: str, err_type: str, code: str | None = None, headers: dict | None = None):
+        trace.error_code = code or err_type
+        return openai_error(status, message, err_type, code, headers)
 
     # Reserve a rough cost before spending anything; the real numbers replace it afterwards.
     ranked = state.router.candidates(body.get("model"), policy, bool(body.get("tools")))
@@ -92,49 +117,62 @@ async def chat_completions(request: Request, ctx: AuthContext = Depends(require_
     try:
         reservation = await state.limiter.admit(ctx, est.total_tokens, est_inr)
     except LimitExceeded as e:
-        headers = {"retry-after": str(e.retry_after)} if e.retry_after else None
+        trace.request_id = new_request_id()
+        headers = {"x-request-id": trace.request_id} | ({"retry-after": str(e.retry_after)} if e.retry_after else {})
         err_type = "insufficient_quota" if e.code == "budget_exceeded" else "rate_limit_error"
-        return openai_error(429, e.message, err_type, e.code, headers)
-    meter = Meter(state, ctx, reservation, body)
+        return fail(429, e.message, err_type, e.code, headers)
+    trace.request_id = reservation.request_id
+    meter = Meter(state, ctx, reservation, body, trace)
 
     try:
+        started = time.perf_counter()
         topic, decided_by = await state.topic_guard.check(
             body["messages"], ctx.team.blocked_topics, chaos, meter.record_guardrail)
+        trace.topic_check, trace.topic_check_ms = decided_by, (time.perf_counter() - started) * 1000
         extra = {**meter.headers(), "x-tomato-topic-check": decided_by}
         if redacted:
             extra["x-tomato-redacted"] = ",".join(f"{kind}={n}" for kind, n in redacted.items())
         if topic:
-            return openai_error(400, f"This request was blocked: the topic '{topic}' is not allowed for your team.",
-                                "policy_violation", "blocked_topic", extra)
+            return fail(400, f"This request was blocked: the topic '{topic}' is not allowed for your team.",
+                        "policy_violation", "blocked_topic", extra)
 
-        found = await state.cache.lookup(ctx.team, body, redacted, chaos, x_tomato_cache,
+        found = await state.cache.lookup(ctx.team, body, redacted, chaos, cache_header,
                                          meter.record_embedding, meter.record_judge)
+        trace.cache, trace.cache_similarity, trace.cache_rejected_by = found.status, found.similarity, found.rejected_by
+        trace.embed_ms, trace.judge_ms = found.embed_ms, found.judge_ms
         extra["x-tomato-cache"] = found.status
         if found.similarity is not None:
             extra["x-tomato-cache-similarity"] = f"{found.similarity:.4f}"
         if found.rejected_by:
             extra["x-tomato-cache-rejected"] = found.rejected_by
         if found.answer:  # costs nothing: the reservation is released below
-            extra |= {"x-tomato-provider": "cache", "x-tomato-model": str(found.answer.get("model")), "x-tomato-cost-inr": "0"}
+            model_name = str(found.answer.get("model"))
+            trace.model, trace.output_preview = model_name, message_text(found.answer)
+            if (model := state.router.find_model(model_name)) and (once := parse_usage(found.answer.get("usage"))):
+                trace.saved_inr = model.cost_inr(once.prompt_tokens, once.completion_tokens)
+            extra |= {"x-tomato-provider": "cache", "x-tomato-model": model_name, "x-tomato-cost-inr": "0"}
             if body.get("stream"):
                 return StreamingResponse(_replay(found.answer, body), media_type="text/event-stream", headers=extra)
             return JSONResponse(found.answer, headers=extra)
 
         if body.get("stream") and schema is None:
-            chunks, route = await state.router.stream(body, policy, chaos)
-            meter.streaming = True  # from here on _sse() settles it
+            chunks, route = await _timed(trace, state.router.stream(body, policy, chaos))
+            trace.first_byte_ms = trace.elapsed_ms()
+            meter.streaming = trace.handed_over = True  # from here on _sse() settles and traces it
             return StreamingResponse(_sse(chunks, route, meter, body, found), media_type="text/event-stream",
                                      headers={**route_headers(route), **extra, "cache-control": "no-cache"})
 
-        data, route = await state.router.complete(body, policy, chaos)
+        data, route = await _timed(trace, state.router.complete(body, policy, chaos))
         if schema and (errors := schema.check(data)):
             data, route, errors = await _repair(state, body, policy, chaos, meter, schema, data, route, errors)
+            trace.schema_repaired = not errors
             extra["x-tomato-schema-repaired"] = str(not errors).lower()
             if errors:
                 await meter.finish(route, parse_usage(data.get("usage")))  # the tokens were still used
-                return openai_error(502, "The model's reply did not match the JSON schema, even after one repair: "
-                                    + "; ".join(errors), "invalid_model_output", "schema_validation_failed", extra)
+                return fail(502, "The model's reply did not match the JSON schema, even after one repair: "
+                            + "; ".join(errors), "invalid_model_output", "schema_validation_failed", extra)
         cost = await meter.finish(route, parse_usage(data.get("usage")))
+        trace.output_preview = message_text(data)
         meter.add_to_response(data)
         meter.remember(found, data)
         extra = {**route_headers(route), **extra, "x-tomato-cost-inr": f"{cost:.8f}"}
@@ -142,28 +180,44 @@ async def chat_completions(request: Request, ctx: AuthContext = Depends(require_
             return StreamingResponse(_replay(data, body), media_type="text/event-stream", headers=extra)
         return JSONResponse(data, headers=extra)
     except CallerError as e:
-        return openai_error(e.err.status or 400, f"Provider rejected the request: {e.err.message}",
-                            "invalid_request_error")
+        return fail(e.err.status or 400, f"Provider rejected the request: {e.err.message}", "invalid_request_error")
     except AllProvidersFailed as e:
         tried = ", ".join(map(str, e.attempts)) or "none configured"
-        return openai_error(503, f"All providers failed ({tried}).", "provider_unavailable", "all_providers_failed")
+        return fail(503, f"All providers failed ({tried}).", "provider_unavailable", "all_providers_failed")
     finally:
         if not meter.streaming:
             meter.release_if_unused()
 
 
+async def _timed(trace: Trace, call):
+    """Runs a router call and notes what it did, also when it fails."""
+    started = time.perf_counter()
+    try:
+        result, route = await call
+        trace.attempts += route.attempts
+        trace.fallback = trace.fallback or route.fallback
+        return result, route
+    except (AllProvidersFailed, CallerError) as e:
+        trace.attempts += e.attempts
+        raise
+    finally:
+        trace.model_ms += (time.perf_counter() - started) * 1000
+
+
 async def _repair(state, body, policy, chaos, meter, schema, data, route, errors):
     """One automatic retry that shows the model its own reply and what is wrong with it."""
     meter.add_call(route, parse_usage(data.get("usage")))
-    data, route = await state.router.complete(schema.repair_request(body, data, errors), policy, chaos)
+    data, route = await _timed(
+        meter.trace, state.router.complete(schema.repair_request(body, data, errors), policy, chaos))
     return data, route, schema.check(data)
 
 
 class Meter:
     """Turns one reservation into exactly one settled amount, however the request ends."""
 
-    def __init__(self, state, ctx: AuthContext, reservation: Reservation, body: dict):
+    def __init__(self, state, ctx: AuthContext, reservation: Reservation, body: dict, trace: Trace | None = None):
         self.state, self.ctx, self.reservation, self.body = state, ctx, reservation, body
+        self.trace = trace
         self.done = False
         self.streaming = False
         self.earlier_usage, self.earlier_cost = Usage(), 0.0  # a first reply that needed repair
@@ -214,6 +268,9 @@ class Meter:
         self.done = True
         cost = self.earlier_cost + route.model.cost_inr(usage.prompt_tokens, usage.completion_tokens)
         usage = self.earlier_usage + usage
+        if self.trace:
+            self.trace.provider, self.trace.model = route.model.provider, route.model.model
+            self.trace.usage, self.trace.cost_inr = usage, cost
         ledger, r = self.state.ledger, self.reservation
         ledger.spawn(ledger.insert(r.request_id, r.team_id, self.ctx.key_id, route.model.provider,
                                    route.model.model, usage, cost))
@@ -246,6 +303,7 @@ async def _sse(chunks, route: RouteResult, meter: Meter, body: dict, found: Look
     wants_usage = bool((body.get("stream_options") or {}).get("include_usage"))
     usage, output_chars = None, 0
     text, finish_reason, last = [], None, {}  # collected for the cache
+    completed = False
     try:
         try:
             async for chunk in chunks:
@@ -264,16 +322,20 @@ async def _sse(chunks, route: RouteResult, meter: Meter, body: dict, found: Look
             log.warning("stream %s interrupted: %s", meter.reservation.request_id, e)
             err = {"error": {"message": "The provider's stream was interrupted.", "type": "provider_error"}}
             yield f"data: {json.dumps(err)}\n\n"
-            finish_reason = "error"
+            finish_reason, meter.trace.error_code = "error", "stream_interrupted"
         await meter.finish(route, usage, output_chars)
         meter.remember(found, {
             "id": last.get("id"), "created": last.get("created"), "model": last.get("model"),
             "choices": [{"message": {"content": "".join(text)}, "finish_reason": finish_reason}],
             "usage": usage and {"prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens,
                                 "total_tokens": usage.total_tokens}})
+        completed = True
         yield "data: [DONE]\n\n"
     finally:
         meter.finish_in_background(route, usage, output_chars)
+        meter.trace.client_gone = not completed
+        meter.trace.output_preview = "".join(text)
+        meter.state.tracer.emit(meter.trace)
 
 
 async def _replay(data: dict, body: dict):

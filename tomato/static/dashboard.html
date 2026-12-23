@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tomato AI Platform</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='18' r='12' fill='%23d5382c'/><path d='M16 9c-1-4 2-6 4-7-1 3 0 4-1 6 3-1 5 0 6 1-4 1-7 1-9 0z' fill='%23287a3c'/></svg>">
+<style>
+:root {
+  color-scheme: light;
+  --page: #f6f5f3; --card: #ffffff; --line: #e4e2de; --grid: #eeece8;
+  --ink: #191919; --ink-2: #62605c; --brand: #b92d22;
+  --s1: #257de0; --s2: #f47230; --quiet: #b9b6b0;
+  --good: #0a7a2f; --warn: #8f5b00; --bad: #c4312f; --bad-fill: #d64545;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #111110; --card: #191919; --line: #30302e; --grid: #262624;
+    --ink: #efefef; --ink-2: #a3a19c; --brand: #f2796e;
+    --s1: #338ced; --s2: #e76624; --quiet: #5c5a56;
+    --good: #4cc26c; --warn: #e0a63c; --bad: #f08080; --bad-fill: #d64545;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main, header { max-width: 1240px; margin: 0 auto; padding: 0 20px; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding-top: 20px; padding-bottom: 16px; }
+h1 { font-size: 20px; margin: 0; letter-spacing: -.01em; }
+h1 span { color: var(--brand); }
+h2 { font-size: 14px; margin: 0; font-weight: 600; }
+a { color: inherit; }
+nav { display: flex; gap: 16px; color: var(--ink-2); }
+.right { margin-left: auto; display: flex; align-items: center; gap: 14px; }
+.muted { color: var(--ink-2); }
+.range { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; background: var(--card); overflow: hidden; }
+.range button { all: unset; cursor: pointer; white-space: nowrap; padding: 6px 12px; color: var(--ink-2); }
+.range button[aria-pressed=true] { background: var(--ink); color: var(--card); }
+button:focus-visible, tr:focus-visible, a:focus-visible { outline: 2px solid var(--s1); outline-offset: -2px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; min-width: 0; }
+.tiles { display: grid; grid-template-columns: repeat(6, 1fr); background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+.tile { padding: 14px 16px; border-left: 1px solid var(--line); min-width: 0; }
+.tile:first-child { border-left: 0; }
+.tile b { display: block; font-size: 26px; font-weight: 600; letter-spacing: -.02em; margin: 2px 0; white-space: nowrap; }
+.tile small { color: var(--ink-2); font-size: 12.5px; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+section.card { margin-top: 16px; }
+.two .card { margin-top: 0; }
+.head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-bottom: 10px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--ink-2); margin-left: auto; font-size: 13px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+.plot { position: relative; }
+.plot svg { display: block; width: 100%; height: 210px; overflow: visible; }
+.plot text { fill: var(--ink-2); font-size: 11.5px; }
+.tip { position: absolute; pointer-events: none; background: var(--ink); color: var(--card); border-radius: 6px; padding: 7px 10px; font-size: 12.5px; white-space: nowrap; top: 0; z-index: 2; }
+.tip[hidden] { display: none; }
+.scroll { overflow-x: auto; margin: 0 -16px -8px; padding: 0 16px 8px; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-weight: 500; color: var(--ink-2); font-size: 12.5px; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td { padding: 8px 12px 8px 0; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+tbody tr:last-child td { border-bottom: 0; }
+.n { text-align: right; }
+th:last-child, td:last-child { padding-right: 0; }
+.bar { display: inline-block; height: 10px; border-radius: 0 4px 4px 0; background: var(--s1); vertical-align: middle; min-width: 2px; }
+.barcell { width: 26%; min-width: 120px; }
+#traces tbody tr { cursor: pointer; }
+#traces tbody tr:hover { background: var(--page); }
+.good { color: var(--good); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+.empty { color: var(--ink-2); padding: 28px 0; text-align: center; }
+dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--ink); width: min(720px, calc(100vw - 32px)); padding: 20px; }
+dialog::backdrop { background: rgb(0 0 0 / .45); }
+dialog h2 { font-size: 16px; }
+dialog dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 14px 0; }
+dt { color: var(--ink-2); } dd { margin: 0; overflow-wrap: anywhere; }
+.steps { list-style: none; margin: 8px 0 0; padding: 0; }
+.steps li { display: grid; grid-template-columns: minmax(150px, 2fr) 130px 3fr 60px; gap: 12px; align-items: center; padding: 5px 0; }
+.close { all: unset; cursor: pointer; float: right; color: var(--ink-2); padding: 0 4px; }
+#error { border-color: var(--bad); margin-bottom: 16px; }
+@media (max-width: 900px) {
+  .two { grid-template-columns: 1fr; }
+  .tiles { grid-template-columns: repeat(2, 1fr); }
+  .tile { border-left: 0; border-top: 1px solid var(--line); }
+  .tile:nth-child(-n+2) { border-top: 0; }
+  .tile:nth-child(even) { border-left: 1px solid var(--line); }
+  .right { margin-left: 0; width: 100%; justify-content: space-between; }
+  .steps li { grid-template-columns: 1fr 120px 60px; } .steps li > :nth-child(3) { display: none; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1><span>Tomato</span> AI Platform</h1>
+  <nav><a href="/docs">API docs</a><a href="https://github.com/shen947/tomato-ai-platform">Code</a></nav>
+  <div class="right">
+    <span class="muted" id="updated">Loading…</span>
+    <div class="range" role="group" aria-label="Time range">
+      <button data-h="1">1 hour</button><button data-h="24">24 hours</button><button data-h="168">7 days</button>
+    </div>
+  </div>
+</header>
+<main>
+  <div class="card" id="error" role="alert" hidden></div>
+  <div class="tiles" id="tiles"></div>
+  <div class="two">
+    <section class="card"><div class="head"><h2>Response time of models</h2><div class="legend"><span><i style="background:var(--s1)"></i>p50</span><span><i style="background:var(--s2)"></i>p95</span></div></div><div class="plot" id="latency"></div></section>
+    <section class="card"><div class="head"><h2>Requests</h2><div class="legend"><span><i style="background:var(--s1)"></i>Answered</span><span><i style="background:var(--quiet)"></i>Refused</span><span><i style="background:var(--bad-fill)"></i>Failed</span></div></div><div class="plot" id="volume"></div></section>
+  </div>
+  <section class="card"><div class="head"><h2>Spend by team</h2><span class="muted" id="platform"></span></div><div class="scroll" id="teams"></div></section>
+  <section class="card"><div class="head"><h2>Models</h2><span class="muted" id="health"></span></div><div class="scroll" id="models"></div></section>
+  <section class="card" style="margin-bottom:40px"><div class="head"><h2>Latest requests</h2><span class="muted" id="queue"></span></div><div class="scroll" id="traces"></div></section>
+</main>
+<dialog id="detail"></dialog>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+// Everything from the API is inserted as text, never as HTML.
+function el(tag, props = {}, ...children) {
+  const node = document.createElementNS(["svg", "path", "line", "text", "rect", "circle", "g"].includes(tag) ? "http://www.w3.org/2000/svg" : "http://www.w3.org/1999/xhtml", tag);
+  for (const [k, v] of Object.entries(props)) k.startsWith("on") ? node.addEventListener(k.slice(2), v) : node.setAttribute(k, v);
+  node.append(...children.filter(c => c !== null && c !== undefined).map(c => c instanceof Node ? c : String(c)));
+  return node;
+}
+const count = n => n.toLocaleString("en-IN");
+const ms = v => v == null ? "–" : v < 1000 ? Math.round(v) + " ms" : (v / 1000).toFixed(v < 10000 ? 2 : 1) + " s";
+const pct = v => v == null ? "–" : (v * 100).toFixed(v > 0 && v < .1 ? 1 : 0) + "%";
+const inr = v => v === 0 ? "₹0" : v < .01 ? "₹" + v.toFixed(5) : "₹" + v.toLocaleString("en-IN", {minimumFractionDigits: 2, maximumFractionDigits: v < 1 ? 4 : 2});
+const time = (t, withDay) => new Date(t).toLocaleString("en-IN", withDay ? {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"} : {hour: "2-digit", minute: "2-digit"});
+const OUTCOME = {ok: ["✓ Answered", "good"], limited: ["⏸ Limit reached", "warn"], blocked: ["⊘ Topic blocked", "warn"], caller_error: ["! Bad request", "warn"], client_gone: ["↩ Client left", "muted"], error: ["✕ Failed", "bad"]};
+const CACHE = {hit_exact: "Hit (same question)", hit_semantic: "Hit (similar question)", miss: "Miss", error: "Unavailable"};
+const cacheText = c => !c ? "–" : CACHE[c] || "Skipped: " + c.replace("bypass:", "").replace(/_/g, " ");
+
+let hours = 24;
+try { hours = Number(localStorage.getItem("hours")) || 24; } catch {}
+
+function tile(label, value, note) { return el("div", {class: "tile"}, el("small", {}, label), el("b", {}, value), el("small", {}, note)); }
+
+function table(target, heads, rows, emptyText) {
+  $(target).replaceChildren(rows.length
+    ? el("table", {}, el("thead", {}, el("tr", {}, ...heads.map(([h, num]) => el("th", num ? {class: "n", scope: "col"} : {scope: "col"}, h)))), el("tbody", {}, ...rows))
+    : el("div", {class: "empty"}, emptyText));
+}
+const num = v => el("td", {class: "n"}, v);
+
+function niceMax(v) { const p = 10 ** Math.floor(Math.log10(v || 1)); return [1, 1.2, 1.6, 2, 2.4, 3, 4, 5, 6, 8, 10].map(m => m * p).find(m => m >= v); }
+
+function plot(target, series, max, draw, format, tip, integer) {
+  const box = $(target), W = Math.max(280, box.clientWidth), H = 210, L = 52, R = 6, T = 8, B = 24;
+  const top = Math.max(integer ? 4 : 0, niceMax(max)), step = (W - L - R) / series.length;
+  const x = i => L + step * (i + .5), y = v => T + (H - T - B) * (1 - v / top);
+  const svg = el("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": box.parentNode.querySelector("h2").textContent + " over time; the same numbers are in the tables below"});
+  for (const f of [0, .5, 1]) svg.append(el("line", {x1: L, x2: W - R, y1: y(top * f), y2: y(top * f), stroke: f ? "var(--grid)" : "var(--line)"}), el("text", {x: L - 8, y: y(top * f) + 4, "text-anchor": "end"}, format(top * f)));
+  const ticks = Math.min(6, Math.floor(W / 90)), every = Math.ceil(series.length / ticks);
+  series.forEach((p, i) => { if (i % every === 0) svg.append(el("text", {x: x(i), y: H - 6, "text-anchor": "middle"}, hours > 24 ? new Date(p.t * 1000).toLocaleDateString("en-IN", {day: "numeric", month: "short"}) : time(p.t * 1000))); });
+  draw(svg, x, y, step);
+  const cursor = el("line", {y1: T, y2: H - B, stroke: "var(--ink-2)", "stroke-dasharray": "3 3", visibility: "hidden"}), tipBox = el("div", {class: "tip", hidden: ""});
+  svg.append(cursor, el("rect", {x: L, y: 0, width: W - L - R, height: H, fill: "transparent"}));
+  svg.addEventListener("pointermove", e => {
+    const r = svg.getBoundingClientRect(), i = Math.min(series.length - 1, Math.max(0, Math.floor((e.clientX - r.left - L) / step)));
+    cursor.setAttribute("x1", x(i)); cursor.setAttribute("x2", x(i)); cursor.setAttribute("visibility", "visible");
+    tipBox.replaceChildren(el("div", {}, time(series[i].t * 1000, hours > 1)), ...tip(series[i]).map(t => el("div", {}, t)));
+    tipBox.hidden = false;
+    tipBox.style.left = Math.min(W - tipBox.offsetWidth, Math.max(0, x(i) + (x(i) > W / 2 ? -tipBox.offsetWidth - 10 : 10))) + "px";
+  });
+  svg.addEventListener("pointerleave", () => { tipBox.hidden = true; cursor.setAttribute("visibility", "hidden"); });
+  box.replaceChildren(svg, tipBox);
+}
+
+function latencyChart(series) {
+  if (!series.some(p => p.p95 != null)) { $("latency").replaceChildren(el("div", {class: "empty"}, "No model has answered in this period.")); return; }
+  plot("latency", series, Math.max(...series.map(p => p.p95 || 0)), (svg, x, y) => {
+    for (const [key, color] of [["p95", "var(--s2)"], ["p50", "var(--s1)"]]) {
+      let d = "", open = false;
+      series.forEach((p, i) => {
+        if (p[key] == null) { open = false; return; }  // a gap means no requests, not zero
+        d += (open ? "L" : "M") + x(i) + " " + y(p[key]); open = true;
+        const alone = series[i - 1]?.[key] == null && series[i + 1]?.[key] == null;
+        if (alone) svg.append(el("circle", {cx: x(i), cy: y(p[key]), r: 4, fill: color, stroke: "var(--card)", "stroke-width": 2}));
+      });
+      svg.append(el("path", {d, fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"}));
+    }
+  }, ms, p => p.p95 == null ? ["No model answers"] : [`p50 ${ms(p.p50)}`, `p95 ${ms(p.p95)}`]);
+}
+
+function volumeChart(series) {
+  if (!series.some(p => p.requests)) { $("volume").replaceChildren(el("div", {class: "empty"}, "No requests in this period.")); return; }
+  plot("volume", series, Math.max(...series.map(p => p.requests)), (svg, x, y, step) => {
+    const w = Math.min(24, Math.max(3, step - 3));
+    series.forEach((p, i) => {
+      let base = 0;
+      for (const [v, color] of [[p.ok, "var(--s1)"], [p.refused, "var(--quiet)"], [p.errors, "var(--bad-fill)"]]) {
+        if (!v) continue;
+        const y1 = y(base + v), h = y(base) - y1 - (base ? 2 : 0);
+        svg.append(el("rect", {x: x(i) - w / 2, y: y1, width: w, height: Math.max(1, h), rx: Math.min(2, w / 3), fill: color}));
+        base += v;
+      }
+    });
+  }, v => Number.isInteger(v) ? count(v) : "", p => [`${count(p.ok)} answered`, `${count(p.refused)} refused`, `${count(p.errors)} failed`], true);
+}
+
+function render(m, list) {
+  const t = m.total, lookups = t.cache_hits + t.cache_misses;
+  $("tiles").replaceChildren(
+    tile("Requests", count(t.requests), `${count(t.fallbacks)} used a fallback`),
+    tile("Response time, p50", ms(t.p50), "without cache hits"),
+    tile("Response time, p95", ms(t.p95), `gateway adds ${ms(t.overhead_p95)}`),
+    tile("Error rate", pct(t.error_rate), `${count(t.errors)} failed, ${count(t.refused)} refused`),
+    tile("Cache hit rate", pct(t.cache_hit_rate), `${count(t.cache_hits)} of ${count(lookups)} lookups`),
+    tile("Spend", inr(t.spend_inr), `cache saved ${inr(t.saved_inr)}`));
+  latencyChart(m.series); volumeChart(m.series);
+
+  const most = Math.max(...m.teams.map(x => x.spend_inr), 1e-12);
+  table("teams", [["Team"], [""], ["Spend", 1], ["Saved by cache", 1], ["Tokens", 1], ["Requests", 1], ["Error rate", 1], ["Cache hits", 1], ["p95", 1]],
+    m.teams.map(x => el("tr", {}, el("td", {title: x.team_id}, x.name, " ", el("span", {class: "muted"}, x.team_id.slice(-4))),
+      el("td", {class: "barcell"}, x.spend_inr ? el("span", {class: "bar", style: `width:${100 * x.spend_inr / most}%`}) : null),
+      num(inr(x.spend_inr)), num(inr(x.saved_inr)), num(count(x.tokens)), num(count(x.requests)), num(pct(x.error_rate)), num(pct(x.cache_hit_rate)), num(ms(x.p95)))),
+    "No team has sent a request in this period.");
+  const NAMES = {guardrail: "topic checks", embedding: "embeddings", cache_judge: "cache checks"};
+  $("platform").textContent = m.platform_calls.length ? "Platform's own calls, not charged to teams: " + m.platform_calls.map(p => `${count(p.calls)} ${NAMES[p.kind] || p.kind} (${inr(p.spend_inr)})`).join(", ") : "";
+
+  table("models", [["Model"], ["Requests", 1], ["p50", 1], ["p95", 1], ["Tokens", 1], ["Spend", 1]],
+    m.models.map(x => el("tr", {}, el("td", {}, x.model), num(count(x.requests)), num(ms(x.p50)), num(ms(x.p95)), num(count(x.tokens)), num(inr(x.spend_inr)))),
+    "No model has answered in this period.");
+  $("health").replaceChildren(...Object.entries(m.providers).flatMap(([name, b], i) => [el("span", {style: i ? "margin-left:16px" : ""}, `${name}: `), el("span", {class: b.state === "closed" ? "good" : "bad"}, b.state === "closed" ? "✓ available" : b.state === "open" ? "✕ paused by circuit breaker" : "… being tested")]));
+  $("queue").textContent = m.traces_waiting ? `${count(m.traces_waiting)} traces waiting to be stored` : "Select a request to see its path";
+
+  table("traces", [["Time"], ["Team"], ["Result"], ["Model"], ["Cache"], ["Tokens", 1], ["Cost", 1], ["Time taken", 1]],
+    list.map(r => {
+      const [label, cls] = OUTCOME[r.outcome] || [r.outcome, ""], open = () => showTrace(r.request_id);
+      return el("tr", {tabindex: 0, onclick: open, onkeydown: e => { if (e.key === "Enter") open(); }},
+        el("td", {}, time(r.started_at, true)), el("td", {}, r.team || r.team_id, " ", el("span", {class: "muted"}, r.team_id.slice(-4))), el("td", {class: cls}, label),
+        el("td", {}, r.model || "–", r.fallback ? el("span", {class: "muted"}, " (fallback)") : null), el("td", {}, cacheText(r.cache)),
+        num(count(r.prompt_tokens + r.completion_tokens)), num(inr(r.cost_inr)), num(ms(r.latency_ms)));
+    }), "Requests appear here a second or two after they finish.");
+  $("updated").textContent = "Updated " + time(m.generated_at);
+}
+
+async function api(path) {
+  const r = await fetch(path);
+  if (r.status === 401) throw new Error("This dashboard is private. Ask the platform team for access.");
+  if (!r.ok) throw new Error("The dashboard could not be loaded. It will try again in a few seconds.");
+  return r.json();
+}
+
+async function showTrace(id) {
+  const box = $("detail");
+  box.replaceChildren(el("p", {}, "Loading…")); box.showModal();
+  let r;
+  try { r = await api("/api/traces/" + encodeURIComponent(id)); } catch (e) { box.replaceChildren(el("p", {}, e.message)); return; }
+  const d = r.detail, t = d.timings_ms, longest = Math.max(1, ...d.attempts.map(a => a.latency_ms));
+  const facts = [
+    ["Result", `${(OUTCOME[r.outcome] || [r.outcome])[0]} (HTTP ${r.status}${r.error_code ? ", " + r.error_code : ""})`],
+    ["Team", `${r.team || "deleted team"} (${r.team_id})`],
+    ["Asked for", `${r.requested_model}, policy: ${r.policy}`],
+    ["Answered by", r.model ? (r.provider ? r.provider + "/" : "cache, originally ") + r.model : "nobody"],
+    ["Cache", cacheText(r.cache) + (r.cache_similarity != null ? `, closest question ${pct(r.cache_similarity)} similar` : "") + (d.cache_rejected_by ? `, turned down: ${d.cache_rejected_by.replace(/_/g, " ")}` : "")],
+    ["Tokens and cost", `${count(r.prompt_tokens)} in, ${count(r.completion_tokens)} out, ${inr(r.cost_inr)}${d.usage_estimated ? " (estimated)" : ""}`],
+    ["Time", `${ms(r.latency_ms)} in total, first byte after ${ms(r.first_byte_ms)}, gateway's own share ${ms(r.overhead_ms)}`],
+    ["Waiting for", [["model", t.model], ["topic check", t.topic_check], ["embedding", t.embedding], ["cache check", t.cache_judge]].filter(x => x[1] >= 1).map(x => `${x[0]} ${ms(x[1])}`).join(", ") || "nothing"],
+    ["Hidden from the model", Object.entries(d.redacted).map(([k, n]) => `${n} ${k}`).join(", ") || "nothing"],
+    ["Question", d.input ?? "only visible to the admin"], ["Answer", d.output ?? "only visible to the admin"]];
+  box.replaceChildren(el("button", {class: "close", "aria-label": "Close", onclick: () => box.close()}, "✕"), el("h2", {}, "Request " + r.request_id.slice(0, 12)),
+    el("dl", {}, ...facts.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v || "–")])),
+    d.attempts.length ? el("h2", {}, "Providers tried, in order") : null,
+    el("ul", {class: "steps"}, ...d.attempts.map(a => {
+      const text = {ok: "✓ answered", chaos: "simulated outage", circuit_open: "paused", abandoned: "too slow"}[a.outcome] || "✕ " + (a.status || "timed out");
+      return el("li", {}, el("span", {}, a.model), el("span", {class: a.outcome === "ok" ? "good" : a.outcome === "error" ? "bad" : "muted"}, text),
+        el("span", {}, a.latency_ms ? el("span", {class: "bar", style: `width:${100 * a.latency_ms / longest}%`}) : null), el("span", {class: "n"}, a.latency_ms ? ms(a.latency_ms) : "–"));
+    })));
+}
+$("detail").addEventListener("click", e => { if (e.target === $("detail")) $("detail").close(); });
+
+let last, loading = false;
+async function load() {
+  if (document.hidden || loading) return;  // a hidden tab must not keep the database awake
+  loading = true;
+  const asked = hours;
+  try {
+    const [m, l] = await Promise.all([api("/api/metrics?hours=" + asked), api("/api/traces?limit=50&hours=" + asked)]);
+    if (asked === hours) { last = [m, l.traces]; render(...last); $("error").hidden = true; }
+  } catch (e) { $("error").textContent = e.message; $("error").hidden = false; }
+  loading = false;
+  if (asked !== hours) load();
+}
+function choose(h) {
+  hours = h;
+  try { localStorage.setItem("hours", h); } catch {}
+  document.querySelectorAll(".range button").forEach(b => b.setAttribute("aria-pressed", Number(b.dataset.h) === h));
+  load();
+}
+document.querySelectorAll(".range button").forEach(b => b.addEventListener("click", () => choose(Number(b.dataset.h))));
+addEventListener("resize", () => { if (last) { latencyChart(last[0].series); volumeChart(last[0].series); } });
+document.addEventListener("visibilitychange", load);
+choose([1, 24, 168].includes(hours) ? hours : 24);
+setInterval(load, 15000);
+</script>
+</body>
+</html>

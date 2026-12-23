@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     enable_eval_hooks: bool = False
     # Admin token protecting the control-plane API and admin UI.
     admin_token: str = "change-me"
+    # Lets anyone read metrics and trace metadata (never prompts). For the demo deployment.
+    public_dashboard: bool = False
 
     # Requests per minute per key, for teams that have no limit of their own.
     default_rpm: int = 600

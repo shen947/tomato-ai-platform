@@ -3,5 +3,6 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY tomato ./tomato
+COPY start.sh .
 ENV PORT=8000
-CMD ["sh", "-c", "uvicorn tomato.main:app --host 0.0.0.0 --port ${PORT}"]
+CMD ["sh", "./start.sh"]

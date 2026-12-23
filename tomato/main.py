@@ -9,7 +9,7 @@ from fastapi.responses import RedirectResponse
 from redis.asyncio import Redis
 
 from .config import Settings, get_settings
-from .controlplane import eval_hooks
+from .controlplane import dashboard, eval_hooks
 from .controlplane.store import ControlPlaneStore
 from .db import create_pool, run_migrations
 from .gateway import api as gateway_api
@@ -18,6 +18,7 @@ from .gateway.guardrails import TopicGuard, install_log_redaction
 from .gateway.limits import Limiter
 from .gateway.providers import build_providers
 from .gateway.router import Router
+from .gateway.tracing import Tracer
 from .gateway.usage import Ledger
 from .keepalive import keep_awake
 
@@ -40,6 +41,8 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
         app.state.cache = SemanticCache(pool, app.state.embedder, app.state.router, settings)
         app.state.ledger = Ledger(pool)
         app.state.limiter = Limiter(redis, app.state.ledger, settings.default_rpm)
+        app.state.tracer = Tracer(redis, app.state.ledger.spawn)
+        app.state.metrics_cache = {}
         pinger = asyncio.create_task(keep_awake(settings.render_external_url)) if settings.render_external_url else None
         yield
         if pinger:
@@ -52,12 +55,13 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
 
     app = FastAPI(title="Tomato AI Platform", lifespan=lifespan)
     app.include_router(gateway_api.router)
+    app.include_router(dashboard.router)
     if settings.enable_eval_hooks:
         app.include_router(eval_hooks.router)
 
     @app.get("/", include_in_schema=False)
     async def home():
-        return RedirectResponse("/docs")  # until the admin UI takes this place
+        return RedirectResponse("/dashboard")
 
     @app.get("/health")
     async def health(request: Request):

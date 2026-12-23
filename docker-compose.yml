@@ -1,0 +1,26 @@
+# The full platform on one machine, each part as its own service.
+# Usage: cp .env.example .env, add the two provider keys, then: docker compose up --build
+x-app: &app
+  build: .
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql://postgres:postgres@db:5432/postgres
+    REDIS_URL: redis://redis:6379/0
+  depends_on:
+    db: {condition: service_healthy}
+    redis: {condition: service_started}
+services:
+  gateway:
+    <<: *app
+    command: uvicorn tomato.main:app --host 0.0.0.0 --port 8000
+    ports: ["8000:8000"]
+  trace-worker:
+    <<: *app
+    command: python -m tomato.workers.traces
+    restart: unless-stopped
+  db:
+    image: pgvector/pgvector:pg16
+    environment: {POSTGRES_PASSWORD: postgres}
+    healthcheck: {test: ["CMD", "pg_isready", "-U", "postgres"], interval: 2s, retries: 30}
+  redis:
+    image: valkey/valkey:8

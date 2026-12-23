@@ -75,6 +75,10 @@ return 1
 """
 
 
+def new_request_id() -> str:
+    return "req_" + uuid.uuid4().hex
+
+
 class LimitExceeded(Exception):
     def __init__(self, code: str, message: str, retry_after: int | None = None):
         super().__init__(message)
@@ -107,7 +111,7 @@ class Limiter:
         return f"usage:{{{team_id}}}:{month_start():%Y-%m}", f"reserved:{{{team_id}}}"
 
     async def admit(self, ctx: AuthContext, est_tokens: int, est_inr: float) -> Reservation:
-        team, request_id = ctx.team, "req_" + uuid.uuid4().hex
+        team, request_id = ctx.team, new_request_id()
         rpm = team.rpm_limit if team.rpm_limit is not None else self.default_rpm
         usage_key, reserved_key = self._keys(team.id)
         est = f"{est_tokens}|{est_inr:.8f}"
