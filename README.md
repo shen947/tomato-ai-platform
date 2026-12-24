@@ -46,6 +46,22 @@ pytest -q
 Tests use a real Postgres and Redis, and fake Groq/Gemini upstreams (`httpx.MockTransport`), so
 fallback, chaos and circuit-breaker behaviour is tested without spending tokens.
 
+## Prompts and evals
+
+An app names a prompt instead of sending its text. The live version is used, or the one it asks for:
+
+```json
+{"model": "auto", "prompt": {"id": "refund-triage", "variables": {"order": "₹450, ...", "complaint": "..."}}}
+```
+
+`x-tomato-prompt: refund-triage@2` in the response, and every trace, say which version answered.
+Versions never change once saved. *Make live* in `/admin` moves a pointer, so promoting and rolling
+back need no deploy. An eval run asks every question of a dataset once per version and model and
+compares accuracy, response time and cost.
+
+`X-Tomato-Fallback: off` pins a request to the model it names. Evals use it, so that an answer from
+another model is never counted for the wrong one.
+
 ## Semantic cache
 
 A repeated question is answered without calling a model. `x-tomato-cache` says what happened:
@@ -59,7 +75,7 @@ otherwise a budget test that repeats one prompt would never use its budget up.
 
 ## Run every service separately
 
-`docker compose up --build` starts the gateway, the trace worker, Postgres and Redis as separate
+`docker compose up --build` starts the gateway, the trace worker, the eval runner, Postgres and Redis as separate
 services (written for this, not yet tried on a machine with Docker).
 
 ## Deploy
@@ -91,10 +107,11 @@ Live: https://tomato-ai-platform-3y9b.onrender.com
 | M3 | Budgets (tokens + ₹) and per-key RPM, usage ledger, `GET /v1/usage` | ✅ |
 | M4 | Semantic cache: per team, configurable threshold and TTL, hit rate on the dashboard | ✅ |
 | M5 | Guardrails: PII redaction (provider and logs), blocked topics, JSON-schema repair | ✅ |
-| M6 | Prompt registry and evals | ⏳ |
+| M6 | Prompt registry (versions, variables, promotion without a deploy) and evals (versions × models on accuracy, latency, cost) | ✅ |
 | M7 | A trace per request through a queue, dashboard with p50/p95, error rate and spend by team | ✅ |
 | M8 | Refund agent | ⏳ |
-| G1–G3, bonus | Admin UI, load test, shadow traffic, MCP | ⏳ |
+| G1 | Admin UI for teams, keys, budgets, policies, prompts and evals | ✅ |
+| G2, G3, bonus | Load test, shadow traffic, MCP | ⏳ |
 
 ## Dashboard
 
@@ -103,7 +120,11 @@ trace metadata; prompt and answer previews need the admin token, even though the
 
 ## Test logins
 
-To be added with the admin UI.
+Open `/admin` and press **Continue as judge**: no password needed. A judge can look at everything,
+create teams, keys, prompts, datasets and eval runs, and change the teams a judge created. Teams of
+others and protected prompts stay as they are, and eval runs are limited to 3 a day with 40 calls
+each, because the free model quotas are small. The admin signs in with the `ADMIN_TOKEN` of the
+deployment. Every change appears under *Activity*.
 
 ## AI usage log
 
@@ -112,3 +133,4 @@ To be added with the admin UI.
 | 21 Dec | Claude | Read the brief, proposed the stack, wrote the gateway, router, circuit breaker and tests | Chose Python/FastAPI, the providers and the hosting |
 | 22 Dec | Claude | Reviewed the Day 1 design at my request, fixed what it found, wrote budgets, guardrails and tests | Asked for the design review before building further |
 | 23 Dec | Claude | Wrote the semantic cache, tracing, trace worker, dashboard and tests; calibrated the cache with 28 real question pairs | Chose to stay on free tiers, which shaped the cache and the single container |
+| 24 Dec | Claude | Wrote the prompt registry, eval runner, admin API and page, and tests | Kept the daily schedule and the free-tier limits that shaped the eval size |

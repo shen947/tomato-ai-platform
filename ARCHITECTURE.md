@@ -1,6 +1,6 @@
 # Architecture
 
-Status: Day 3. Sections marked *planned* are designed but not built.
+Status: Day 4. Sections marked *planned* are designed but not built.
 
 ## Request path
 
@@ -31,6 +31,9 @@ entries are written by background tasks. Traces go to a Redis stream; a separate
 |---|---|
 | `teams` | Routing policy, requests per minute, ₹ and token budgets, blocked topics |
 | `api_keys` | SHA-256 hash of each key; the plain key is shown once |
+| `prompts`, `prompt_versions` | Prompt templates; `prompts.live_version` is the pointer that a promotion moves |
+| `datasets`, `dataset_items`, `eval_runs`, `eval_results` | Eval questions, runs and every single answer |
+| `audit_log` | Every change in the control plane, with the role that made it |
 | `semantic_cache` | Question, embedding, answer, team, context hash, expiry |
 | `traces` | One row per request, including refused ones; kept for 14 days |
 | `usage_ledger` | One row per completed request; the source of truth for spend. `kind='guardrail'` and other non-`chat` rows are the platform's own calls (topic checks, embeddings, cache checks) and do not count towards a team's budget |
@@ -88,6 +91,22 @@ approximate index with a filter could miss matches. At very large caches this ne
 primary key ignores duplicates. If Redis is down or 5,000 traces are waiting, traces are lost
 before a request is slowed down. Money is not affected: the ledger does not use this queue.
 
+**A prompt version is immutable; "live" is a pointer.** Promotion and rollback are one row update.
+Each gateway caches the pointer for 5 s, so with several gateways an old version can answer for up
+to 5 s after a promotion. Values are filled in once and never expanded again, so customer text that
+contains `{{...}}` cannot reach into the template.
+
+**Evals go through the gateway, without cache and without fallback.** They have a team of their own,
+so their cost and traces are visible. An answer that never came counts as "no answer", not as wrong:
+an outage must not look like a bad prompt. Results are stored one by one, so a restarted runner
+continues where it stopped. Promotion stays a human decision: ten questions show a direction, not
+proof.
+
+**Judges get a role, not a password.** Publishing the admin token would let anyone break the demo
+while others test it. Sessions are signed cookies (HttpOnly, SameSite=Strict) and changes need a
+custom header, which together stop cross-site requests. The admin token cannot be the default one on
+a deployed service.
+
 **PII redaction is one-way.** Real values are not put back into the answer. Agents must therefore
 look customers up by order ID, not by phone number. Patterns ignore checksums on purpose: hiding a
 mistyped ID is harmless, leaking it is not. A bare 10-digit number starting with 6-9 is treated as
@@ -117,7 +136,8 @@ the response header says `x-tomato-topic-check: degraded`.
 |---|---|---|
 | Gateway, control-plane API, dashboard | `uvicorn tomato.main:app` | Providers, Redis, Postgres |
 | Trace worker | `python -m tomato.workers.traces` | Redis, Postgres |
-| Eval runner | *planned* | Gateway, Postgres |
+| Eval runner | `python -m tomato.workers.evals` | Gateway (over HTTP, like any app), Redis, Postgres |
 
 `docker-compose.yml` runs them as separate services. The free hosting plan has no background
-workers, so there `start.sh` runs both processes in one container and restarts the worker if it dies.
+workers, so there `start.sh` runs all three in one container (about 190 MB together) and restarts a worker
+if it dies.
