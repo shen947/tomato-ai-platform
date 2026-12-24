@@ -30,7 +30,7 @@ KEEP_TRACES = "14 days"
 
 COLUMNS = ("request_id started_at team_id key_id outcome status error_code requested_model policy provider model stream "
            "fallback cache cache_similarity prompt_tokens completion_tokens cost_inr saved_inr latency_ms first_byte_ms "
-           "overhead_ms detail").split()
+           "overhead_ms detail prompt").split()
 INSERT = (f"INSERT INTO traces ({', '.join(COLUMNS)}) VALUES ({', '.join(f'${i + 1}' for i in range(len(COLUMNS)))}) "
           "ON CONFLICT (request_id) DO NOTHING")
 
@@ -41,7 +41,7 @@ def to_row(fields: dict) -> tuple | None:
         event = json.loads(fields[b"event"])
         event["started_at"] = datetime.fromisoformat(event["started_at"])
         event["detail"] = json.dumps(event["detail"], ensure_ascii=False).replace("\\u0000", "")
-        return tuple(event[c] for c in COLUMNS)
+        return tuple(event.get(c) if c == "prompt" else event[c] for c in COLUMNS)
     except (KeyError, ValueError, TypeError) as e:
         log.error("unreadable trace event dropped: %r", e)
         return None

@@ -29,6 +29,9 @@ async def create_pool(database_url: str) -> asyncpg.Pool:
 
 
 async def run_migrations(pool: asyncpg.Pool) -> None:
-    async with pool.acquire() as conn:
+    # The gateway and both workers do this when they start. The lock makes them take turns, and
+    # with the transaction a migration is applied completely or not at all.
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute("SELECT pg_advisory_xact_lock(946)")
         for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
             await conn.execute(path.read_text())

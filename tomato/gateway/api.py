@@ -14,6 +14,7 @@ import time
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from ..controlplane.prompts import PromptError, apply_prompt
 from ..controlplane.store import AuthContext
 from .cache import EMBEDDING_MODEL, Lookup, cacheable_answer
 from .guardrails import OutputSchema, message_text, redact_body, user_text
@@ -70,13 +71,25 @@ def route_headers(route: RouteResult) -> dict[str, str]:
 @router.post("/v1/chat/completions")
 async def chat_completions(request: Request, ctx: AuthContext = Depends(require_key),
                            x_tomato_chaos: str | None = Header(default=None),
-                           x_tomato_cache: str | None = Header(default=None)):
+                           x_tomato_cache: str | None = Header(default=None),
+                           x_tomato_fallback: str | None = Header(default=None)):
+    state = request.app.state
     try:
         body = await request.json()
     except json.JSONDecodeError:
         return openai_error(400, "Request body must be JSON.", "invalid_request_error")
-    if not isinstance(body.get("messages"), list) or not body["messages"]:
+    if not isinstance(body, dict) or not isinstance(body.get("messages") or [], list):
+        return openai_error(400, "'messages' must be a list.", "invalid_request_error")
+    try:
+        prompt = await apply_prompt(state.prompts, body)
+    except PromptError as e:
+        return openai_error(400, str(e), "invalid_request_error", "invalid_prompt")
+    if not body.get("messages"):
         return openai_error(400, "'messages' must be a non-empty list.", "invalid_request_error")
+
+    pinned = (x_tomato_fallback or "").strip().lower() == "off"
+    if pinned and state.router.find_model(body.get("model")) is None:
+        return openai_error(400, "X-Tomato-Fallback: off needs a model that the gateway knows.", "invalid_request_error")
 
     try:
         schema = OutputSchema.from_request(body)
@@ -84,12 +97,15 @@ async def chat_completions(request: Request, ctx: AuthContext = Depends(require_
         return openai_error(400, str(e), "invalid_request_error", "invalid_json_schema")
 
     body, redacted = redact_body(body)  # from here on nobody sees the original text
-    state = request.app.state
     trace = Trace(ctx.team.id, ctx.key_id, ctx.team.routing_policy, body.get("model"), bool(body.get("stream")),
-                  request.state.started, redacted=redacted, input_preview=user_text(body["messages"]))
+                  request.state.started, redacted=redacted, input_preview=user_text(body["messages"]),
+                  prompt=prompt and prompt.label)
     try:
-        response = await _serve(state, ctx, body, schema, redacted, parse_chaos(x_tomato_chaos), x_tomato_cache, trace)
+        response = await _serve(state, ctx, body, schema, redacted, parse_chaos(x_tomato_chaos), x_tomato_cache,
+                                pinned, trace)
         trace.status = response.status_code
+        if prompt:
+            response.headers["x-tomato-prompt"] = prompt.label
         return response
     except asyncio.CancelledError:
         trace.client_gone = True
@@ -103,7 +119,7 @@ async def chat_completions(request: Request, ctx: AuthContext = Depends(require_
 
 
 async def _serve(state, ctx: AuthContext, body: dict, schema: OutputSchema | None, redacted: dict, chaos: set[str],
-                 cache_header: str | None, trace: Trace):
+                 cache_header: str | None, pinned: bool, trace: Trace):
     policy = ctx.team.routing_policy
 
     def fail(status: int, message: str, err_type: str, code: str | None = None, headers: dict | None = None):
@@ -156,15 +172,15 @@ async def _serve(state, ctx: AuthContext, body: dict, schema: OutputSchema | Non
             return JSONResponse(found.answer, headers=extra)
 
         if body.get("stream") and schema is None:
-            chunks, route = await _timed(trace, state.router.stream(body, policy, chaos))
+            chunks, route = await _timed(trace, state.router.stream(body, policy, chaos, pinned))
             trace.first_byte_ms = trace.elapsed_ms()
             meter.streaming = trace.handed_over = True  # from here on _sse() settles and traces it
             return StreamingResponse(_sse(chunks, route, meter, body, found), media_type="text/event-stream",
                                      headers={**route_headers(route), **extra, "cache-control": "no-cache"})
 
-        data, route = await _timed(trace, state.router.complete(body, policy, chaos))
+        data, route = await _timed(trace, state.router.complete(body, policy, chaos, pinned))
         if schema and (errors := schema.check(data)):
-            data, route, errors = await _repair(state, body, policy, chaos, meter, schema, data, route, errors)
+            data, route, errors = await _repair(state, body, policy, chaos, pinned, meter, schema, data, route, errors)
             trace.schema_repaired = not errors
             extra["x-tomato-schema-repaired"] = str(not errors).lower()
             if errors:
@@ -204,11 +220,11 @@ async def _timed(trace: Trace, call):
         trace.model_ms += (time.perf_counter() - started) * 1000
 
 
-async def _repair(state, body, policy, chaos, meter, schema, data, route, errors):
+async def _repair(state, body, policy, chaos, pinned, meter, schema, data, route, errors):
     """One automatic retry that shows the model its own reply and what is wrong with it."""
     meter.add_call(route, parse_usage(data.get("usage")))
     data, route = await _timed(
-        meter.trace, state.router.complete(schema.repair_request(body, data, errors), policy, chaos))
+        meter.trace, state.router.complete(schema.repair_request(body, data, errors), policy, chaos, pinned))
     return data, route, schema.check(data)
 
 

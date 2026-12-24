@@ -136,13 +136,14 @@ class Router:
             out.setdefault(field_name, value)
         return out
 
-    async def complete(self, body: dict, policy: str, chaos_fail: set[str]) -> tuple[dict, RouteResult]:
+    async def complete(self, body: dict, policy: str, chaos_fail: set[str], pinned: bool = False) -> tuple[dict, RouteResult]:
         """Non-streaming request: returns (provider response JSON, route info)."""
         async def call(provider, upstream_body):
             return await provider.complete(upstream_body)
-        return await self._run(body, policy, chaos_fail, call, self.settings.hedge_after_s)
+        return await self._run(body, policy, chaos_fail, call, self.settings.hedge_after_s, pinned)
 
-    async def stream(self, body: dict, policy: str, chaos_fail: set[str]) -> tuple[AsyncIterator[dict], RouteResult]:
+    async def stream(self, body: dict, policy: str, chaos_fail: set[str],
+                     pinned: bool = False) -> tuple[AsyncIterator[dict], RouteResult]:
         """Streaming request. We only commit to a provider once its FIRST chunk arrives:
         until then any failure can still fall back. After the first byte reaches the client
         we can't switch providers, so a mid-stream failure is reported as an SSE error event
@@ -166,12 +167,16 @@ class Router:
                 finally:
                     await gen.aclose()  # client hung up: stop paying for tokens nobody reads
             return chained()
-        return await self._run(body, policy, chaos_fail, call, self.settings.hedge_stream_after_s)
+        return await self._run(body, policy, chaos_fail, call, self.settings.hedge_stream_after_s, pinned)
 
-    async def _run(self, body: dict, policy: str, chaos_fail: set[str], call, hedge_after_s: float):
-        """Starts walkers over one shared list of candidates and returns the first answer."""
+    async def _run(self, body: dict, policy: str, chaos_fail: set[str], call, hedge_after_s: float,
+                   pinned: bool):
+        """Starts walkers over one shared list of candidates and returns the first answer.
+        `pinned` leaves only the requested model in that list."""
         requested = self.find_model(body.get("model"))
         ranked = self.candidates(body.get("model"), policy, bool(body.get("tools")))
+        if pinned:
+            ranked = ranked[:1]
         walk = Walk(body, chaos_fail, call, deadline=time.monotonic() + self.settings.request_deadline_s)
         # Simulated outages apply to THIS request only and must not trip the real breaker.
         walk.attempts += [Attempt(m.provider, m.model, "chaos", 503) for m in ranked if m.provider in chaos_fail]
