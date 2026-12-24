@@ -29,6 +29,10 @@ TEAM_NAME = "platform-evals"
 RETRY_WAITS_S = (5, 15, 30)  # free tiers refuse bursts, so a refused call is worth waiting for
 
 
+class KeyRefused(Exception):
+    pass
+
+
 class EvalRunner:
     def __init__(self, pool: asyncpg.Pool, redis: Redis, gateway: httpx.AsyncClient, retry_waits=RETRY_WAITS_S):
         self.pool, self.redis, self.gateway = pool, redis, gateway
@@ -37,12 +41,14 @@ class EvalRunner:
         self.api_key = ""
 
     async def prepare(self) -> None:
-        """A fresh API key on every start: it only ever exists in this process's memory."""
+        """A fresh API key on every start: it only ever exists in this process's memory. Keys of
+        the last hour stay valid, because during a deploy the old runner is still working."""
         store = ControlPlaneStore(self.pool)
         team_id = await self.pool.fetchval("SELECT id FROM teams WHERE is_system AND name = $1", TEAM_NAME)
         if team_id is None:
             team_id = (await store.create_team(TEAM_NAME, cache_enabled=False, is_system=True, created_by="system")).id
-        await self.pool.execute("UPDATE api_keys SET revoked = TRUE WHERE team_id = $1", team_id)
+        await self.pool.execute(
+            "UPDATE api_keys SET revoked = TRUE WHERE team_id = $1 AND created_at < now() - interval '1 hour'", team_id)
         _, self.api_key = await store.create_key(team_id)
         # Whatever a previous runner (or a wiped Redis) left unfinished
         await self.redis.delete(WORKING)
@@ -109,6 +115,8 @@ class EvalRunner:
                     correct = score(run["scorer"], output, item["expected"])
                     cost, tokens = float(r.headers["x-tomato-cost-inr"]), data["usage"]["total_tokens"]
                     break
+                if r.status_code == 401:
+                    raise KeyRefused("the gateway refused the runner's key")  # says nothing about the prompt
                 error = f"{r.status_code}: {data.get('error', {}).get('message', '')}"[:300]
                 if r.status_code < 500 and r.status_code != 429:
                     break  # our own mistake: trying again will not help

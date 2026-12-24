@@ -183,6 +183,23 @@ def test_interrupted_run_continues_where_it_stopped(admin, upstream, capitals):
     assert admin.get(f"/admin/api/runs/{run_id}").json()["run"]["status"] == "done"
 
 
+def test_refused_key_is_not_recorded_as_a_result(admin, upstream, capitals):
+    run_id = start(admin, new_prompt(admin, "Answer.", "Be exact."), capitals)
+
+    async def work():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(admin.app), base_url="http://gateway") as gateway:
+            runner = EvalRunner(admin.app.state.store.pool, admin.app.state.limiter.redis, gateway, retry_waits=(0,))
+            await runner.prepare()
+            runner.api_key = "tmt_revoked"
+            with pytest.raises(ExceptionGroup):
+                await runner.step(block_s=0.05)
+    admin.portal.call(work)
+    assert admin.get(f"/admin/api/runs/{run_id}").json()["results"] == []
+    upstream.answer = answers
+    run_worker(admin)
+    assert admin.get(f"/admin/api/runs/{run_id}").json()["run"]["status"] == "done"
+
+
 def test_demo_content_is_created_once(admin, upstream, capitals):
     state = admin.app.state
 

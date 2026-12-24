@@ -55,7 +55,7 @@ also arrive as 400. Cost: a genuinely bad request makes one extra call.
 
 **Slow providers are hedged.** Measured on 22 December: Gemini's free tier answered in 0.6-8 s, with
 503s and stalls of 20 s in between. For auto-routed requests the next model therefore starts after
-3 s (stream) or 6 s (complete answer), and the first answer wins. Cost: the cancelled call may still
+3 s, and the first answer wins. Cost: the cancelled call may still
 be billed by the provider and is not in our ledger. Models requested by name are not hedged.
 
 **One last round ignores open breakers.** If every candidate failed, each is tried once more before
