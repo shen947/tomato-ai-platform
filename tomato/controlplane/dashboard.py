@@ -3,7 +3,6 @@
 With PUBLIC_DASHBOARD=true anyone may read numbers and trace metadata (this deployment is a
 demo). Prompt and answer previews always need the admin token, even though they are redacted.
 """
-import hmac
 import json
 import time
 from datetime import datetime, timedelta, timezone
@@ -14,8 +13,13 @@ from fastapi.responses import FileResponse
 from redis.exceptions import RedisError
 
 from ..gateway.tracing import STREAM
+from .admin import current_role
 
 router = APIRouter()
+PAGE_HEADERS = {
+    "cache-control": "no-cache",
+    "content-security-policy": "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
+                               "connect-src 'self'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}
 PAGE = Path(__file__).parent.parent / "static" / "dashboard.html"
 BUCKETS = {1: 120, 6: 600, 24: 3600, 168: 6 * 3600}  # window in hours -> bucket in seconds
 
@@ -37,14 +41,16 @@ COUNTS = """
 
 
 async def viewer(request: Request, authorization: str | None = Header(default=None)) -> bool:
-    """Returns whether the caller is the admin; 401 if they may not look at all."""
-    settings = request.app.state.settings
-    token = (authorization or "").removeprefix("Bearer ").strip()
-    usable = settings.admin_token not in ("", "change-me") or not settings.render_external_url
-    is_admin = bool(token) and usable and hmac.compare_digest(token.encode(), settings.admin_token.encode())
-    if not is_admin and not settings.public_dashboard:
+    """Returns whether the caller is the admin (session cookie, or the token for scripts); 401 if
+    they may not look at all."""
+    role = current_role(request)
+    if role == "admin":
+        return True
+    if authorization and request.app.state.sessions.check_admin_token(authorization.removeprefix("Bearer ").strip()):
+        return True
+    if role is None:
         raise HTTPException(401, "Admin token required.")
-    return is_admin
+    return False
 
 
 def _numbers(row) -> dict:
@@ -57,10 +63,7 @@ def _numbers(row) -> dict:
 
 @router.get("/dashboard", include_in_schema=False)
 async def page():
-    return FileResponse(PAGE, media_type="text/html", headers={
-        "cache-control": "no-cache",
-        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
-                                   "connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'"})
+    return FileResponse(PAGE, media_type="text/html", headers=PAGE_HEADERS)
 
 
 @router.get("/api/metrics")
@@ -116,7 +119,7 @@ async def metrics(request: Request, hours: int = Query(default=24), _: bool = De
 
 
 SUMMARY = """request_id, started_at, t.team_id, teams.name AS team, outcome, status, error_code, requested_model, provider,
-             model, stream, fallback, cache, cache_similarity, prompt_tokens, completion_tokens, cost_inr::float8,
+             prompt, model, stream, fallback, cache, cache_similarity, prompt_tokens, completion_tokens, cost_inr::float8,
              saved_inr::float8, latency_ms, first_byte_ms, overhead_ms"""
 
 

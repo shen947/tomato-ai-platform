@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     admin_token: str = "change-me"
     # Lets anyone read metrics and trace metadata (never prompts). For the demo deployment.
     public_dashboard: bool = False
+    # Adds a "Continue as judge" button to /admin (what a judge may do: controlplane/admin.py).
+    judge_access: bool = False
+    # Creates a sample prompt, dataset and eval run in an empty database (seed.py).
+    seed_demo: bool = False
 
     # Requests per minute per key, for teams that have no limit of their own.
     default_rpm: int = 600
@@ -37,6 +41,9 @@ class Settings(BaseSettings):
     cache_ttl_s: int = 86400
     cache_db_timeout_s: float = 0.8       # slower than this and we go to the model instead
     embedding_timeout_s: float = 2.0
+
+    # Where the eval runner finds the gateway. Empty = same machine, port $PORT.
+    gateway_url: str = ""
 
     # Set by Render itself; turns on the daytime keep-alive (see keepalive.py).
     render_external_url: str = ""

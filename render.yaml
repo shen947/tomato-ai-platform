@@ -17,6 +17,10 @@ services:
         value: "true"
       - key: PUBLIC_DASHBOARD
         value: "true"
+      - key: JUDGE_ACCESS
+        value: "true"
+      - key: SEED_DEMO
+        value: "true"
       - key: ADMIN_TOKEN
         generateValue: true
       - key: REDIS_URL

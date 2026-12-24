@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Admin · Tomato AI Platform</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='18' r='12' fill='%23d5382c'/><path d='M16 9c-1-4 2-6 4-7-1 3 0 4-1 6 3-1 5 0 6 1-4 1-7 1-9 0z' fill='%23287a3c'/></svg>">
+<link rel="stylesheet" href="/static/ui.css">
+</head>
+<body>
+<header>
+  <h1><span>Tomato</span> AI Platform</h1>
+  <nav><a href="/dashboard">Dashboard</a><a href="/admin" aria-current="page">Admin</a><a href="/docs">API docs</a><a href="https://github.com/shen947/tomato-ai-platform">Code</a></nav>
+  <div class="right"><span class="muted" id="who"></span><button class="btn" id="sign" hidden></button></div>
+</header>
+<main>
+  <div class="note" id="welcome" hidden></div>
+  <div class="card" id="error" role="alert" hidden></div>
+  <div class="range" role="tablist" id="tabs" style="margin-bottom:16px"></div>
+  <div id="view" style="margin-bottom:40px"></div>
+</main>
+<dialog id="dialog"></dialog>
+<script src="/static/ui.js"></script>
+<script>
+"use strict";
+let role = null, judgeAccess = false, tab = "teams", timer = null, openRun = null;
+const canChange = () => role === "admin" || role === "judge";
+
+async function api(path, method = "GET", body) {
+  const r = await fetch("/admin/api/" + path, {method, headers: {"X-Requested-With": "tomato", ...(body ? {"Content-Type": "application/json"} : {})}, body: body && JSON.stringify(body)});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const d = data.detail;
+    throw new Error(Array.isArray(d) ? d.map(e => `${e.loc[e.loc.length - 1]}: ${e.msg}`).join("; ") : d || "Something went wrong. Please try again.");
+  }
+  return data;
+}
+const button = (text, onclick, cls = "") => el("button", {class: "btn " + cls, type: "button", onclick}, text);
+const field = (label, input, cls = "") => el("label", {class: cls}, el("span", {}, label), input);
+function input(name, value, props = {}) { const i = el("input", {name, ...props}); i.value = value ?? ""; return i; }
+function select(name, options, value) { const s = el("select", {name}, ...options.map(([v, t]) => el("option", {value: v}, t))); if (value !== undefined) s.value = value; return s; }
+function check(name, label, checked, value) { const i = el("input", {type: "checkbox", name, ...(value ? {value} : {})}); i.checked = checked; return el("label", {class: "check"}, i, el("span", {}, label)); }
+
+/* A dialog with a form. `submit` gets the form; an error stays visible in the dialog. */
+function form(title, content, action, submit) {
+  const box = $("dialog"), problem = el("span", {class: "bad", role: "alert"}), go = el("button", {class: "btn main", type: "submit"}, action);
+  const f = el("form", {}, el("h2", {}, title), ...content, el("div", {class: "actions"}, problem, button("Cancel", () => box.close()), go));
+  f.addEventListener("submit", async e => {
+    e.preventDefault(); go.disabled = true; problem.textContent = "";
+    try { if (await submit(f) !== false) { box.close(); await show(); } } catch (err) { problem.textContent = err.message; }
+    go.disabled = false;
+  });
+  box.replaceChildren(f);
+  if (!box.open) box.showModal();
+}
+function info(title, ...content) {
+  const box = $("dialog");
+  box.replaceChildren(el("button", {class: "close", "aria-label": "Close", onclick: () => box.close()}, "✕"), el("h2", {}, title), ...content);
+  if (!box.open) box.showModal();
+}
+function showKey(key) {
+  const copy = button("Copy key", async () => { try { await navigator.clipboard.writeText(key); copy.textContent = "Copied"; } catch { copy.textContent = "Select and copy it"; } }, "main");
+  info("New API key", el("p", {}, "Copy it now. We only store a fingerprint of it, so it cannot be shown again."), el("p", {class: "key"}, key), el("div", {class: "actions"}, copy));
+}
+const optional = v => v.trim() === "" ? null : Number(v);
+
+/* ---------------------------------------------------------------- teams */
+const POLICY = {cheapest: "Cheapest", fastest: "Fastest", quality: "Best quality"};
+function used(spent, limit, format) {
+  if (limit == null) return format(spent) + " of no limit";
+  return `${format(spent)} of ${format(limit)}`;
+}
+async function teams() {
+  const {teams, defaults} = await api("teams"), mayEdit = t => role === "admin" || (role === "judge" && t.created_by === "judge");
+  const rows = teams.map(t => {
+    const over = (t.budget_inr != null && t.spent_inr >= t.budget_inr) || (t.token_budget != null && t.tokens >= t.token_budget);
+    return el("tr", {}, el("td", {title: t.id}, t.name, " ", el("span", {class: "muted"}, t.id.slice(-4))), el("td", {}, POLICY[t.routing_policy]),
+      el("td", over ? {class: "bad"} : {}, used(t.spent_inr, t.budget_inr, inr), over ? ", used up" : ""), num(count(t.rpm_limit ?? defaults.rpm_limit)),
+      el("td", {class: "wrap"}, t.blocked_topics.join(", ") || "–"), el("td", {}, t.cache_enabled ? "On" : "Off"), num(count(t.keys.length)),
+      el("td", {class: "n"}, mayEdit(t) ? button("Edit", () => editTeam(t, defaults), "small") : null));
+  });
+  const box = el("div", {class: "scroll", id: "list"});
+  $("view").replaceChildren(el("section", {class: "card", style: "margin:0"}, el("div", {class: "head"}, el("h2", {}, "Teams"),
+    el("span", {class: "muted"}, "Budgets are per month, limits per key and minute"), canChange() ? el("span", {class: "push"}, button("New team", () => editTeam(null, defaults), "main")) : null), box));
+  table("list", [["Team"], ["Routing"], ["Spend this month"], ["Requests/min", 1], ["Blocked topics"], ["Cache"], ["Keys", 1], ["", 1]], rows, "No teams yet.");
+}
+function editTeam(t, defaults) {
+  const v = t || {name: "", routing_policy: "cheapest", blocked_topics: [], cache_enabled: true, keys: []}, positive = {type: "number", min: 0, step: "any"};
+  const keys = t ? el("div", {class: "wide field"}, el("span", {}, "API keys"), ...v.keys.map(k => el("div", {class: "actions", style: "justify-content:flex-start;margin:6px 0"},
+      el("span", {class: "key"}, k.prefix + "…"), el("span", {class: "muted"}, "since " + time(k.created_at, true)), revoke(t, k))),
+      button("Create another key", async () => { try { showKey((await api(`teams/${t.id}/keys`, "POST")).api_key); show(); } catch (e) { alertIn(e); } }, "small")) : null;
+  form(t ? `Edit ${t.name}` : "New team", [el("div", {class: "fields"},
+    field("Name", input("name", v.name, {required: "", maxlength: 80})), field("Routing when the model is “auto”", select("routing_policy", Object.entries(POLICY), v.routing_policy)),
+    field("Budget per month in ₹ (empty = no limit)", input("budget_inr", v.budget_inr, positive)), field("Token budget per month (empty = no limit)", input("token_budget", v.token_budget, {...positive, step: 1})),
+    field(`Requests per minute and key (empty = ${defaults.rpm_limit})`, input("rpm_limit", v.rpm_limit, {...positive, step: 1})), field("Blocked topics, separated by commas", input("blocked_topics", v.blocked_topics.join(", "))),
+    field(`Cache: least similarity (empty = ${defaults.cache_threshold})`, input("cache_threshold", v.cache_threshold && +v.cache_threshold.toFixed(4), {type: "number", min: .5, max: 1, step: "any"})), field(`Cache: keep answers for … hours (empty = ${defaults.cache_ttl_s / 3600})`, input("ttl", v.cache_ttl_s && v.cache_ttl_s / 3600, {type: "number", min: .01, max: 720, step: "any"})),
+    check("cache_enabled", "Answer repeated questions from the cache", v.cache_enabled), keys)],
+    t ? "Save" : "Create team", async f => {
+      const d = f.elements, body = {name: d.name.value.trim(), routing_policy: d.routing_policy.value, budget_inr: optional(d.budget_inr.value), token_budget: optional(d.token_budget.value), rpm_limit: optional(d.rpm_limit.value),
+        blocked_topics: d.blocked_topics.value.split(",").map(x => x.trim()).filter(Boolean), cache_enabled: d.cache_enabled.checked, cache_threshold: optional(d.cache_threshold.value), cache_ttl_s: d.ttl.value ? Math.round(d.ttl.value * 3600) : null};
+      if (t) { await api("teams/" + t.id, "PATCH", body); return; }
+      const made = await api("teams", "POST", body);
+      showKey(made.api_key); show(); return false;
+    });
+}
+function alertIn(e) { $("dialog").querySelector("[role=alert]").textContent = e.message; }
+function revoke(t, k) {
+  const b = button("Revoke", async () => {
+    if (b.textContent === "Revoke") { b.textContent = "Really revoke? Apps using it stop working"; return; }
+    try { await api(`teams/${t.id}/keys/${k.id}`, "DELETE"); b.parentNode.remove(); show(); } catch (e) { alertIn(e); }
+  }, "small");
+  return b;
+}
+
+/* ---------------------------------------------------------------- prompts */
+function template(text) { return text.split(/(\{\{\s*[A-Za-z_]\w*\s*\}\})/).map((part, i) => i % 2 ? el("mark", {}, part) : part); }
+async function prompts() {
+  const {prompts} = await api("prompts"), mayEdit = p => role === "admin" || (role === "judge" && !p.protected);
+  $("view").replaceChildren(el("div", {class: "head"}, el("span", {class: "muted"}, "Apps name a prompt; the live version is used. Making another version live needs no deploy."),
+      canChange() ? el("span", {class: "push"}, button("New prompt", () => editPrompt(null), "main")) : null),
+    ...prompts.map((p, i) => el("section", {class: "card", style: i ? "" : "margin:0"}, el("div", {class: "head"}, el("h2", {}, p.name), el("span", {class: "muted"}, p.description, p.protected ? " (protected)" : ""),
+        mayEdit(p) ? el("span", {class: "push"}, button("New version", () => editPrompt(p), "small")) : null),
+      ...p.versions.map(v => version(p, v, mayEdit(p))))),
+    prompts.length ? "" : el("div", {class: "card empty"}, "No prompts yet."));
+}
+function version(p, v, editable) {
+  const live = p.live_version === v.version, settings = Object.entries(v.settings).map(([k, x]) => `${k}: ${typeof x === "string" ? x : JSON.stringify(x)}`).join(", ");
+  const text = el("div", {hidden: ""}, ...v.messages.map(m => el("div", {class: "message"}, el("b", {}, m.role), ...template(m.content))), settings ? el("p", {class: "muted"}, "Settings: " + settings) : null);
+  text.hidden = !live;
+  const toggle = button(live ? "Hide text" : "Show text", () => { text.hidden = !text.hidden; toggle.textContent = text.hidden ? "Show text" : "Hide text"; }, "small");
+  const promote = editable && !live ? button(p.live_version > v.version ? "Roll back to this" : "Make live", async () => {
+    promote.disabled = true;
+    try { await api(`prompts/${p.name}/promote`, "POST", {version: v.version}); await show(); } catch (e) { fail(e); promote.disabled = false; }
+  }, "small") : null;
+  return el("div", {class: "version"}, el("div", {}, el("strong", {}, "Version " + v.version), live ? el("span", {class: "live"}, "● Live") : null, el("span", {class: "muted"}, v.note), el("span", {class: "push actions"}, toggle, promote)), text);
+}
+function editPrompt(p) {
+  const last = p?.versions[0], text = r => last?.messages.find(m => m.role === r)?.content || "";
+  const area = (name, value) => { const t = el("textarea", {name, rows: 6}); t.value = value; return t; };
+  const mixed = last && last.messages.some((m, i) => m.role !== ["system", "user"][i]) && last.messages.length !== 1;
+  form(p ? `New version of ${p.name}` : "New prompt", [mixed ? el("p", {class: "muted"}, "The latest version has more messages than this form shows. Saving keeps only these two; use the API for longer prompts.") : "",
+    el("div", {class: "fields"}, p ? null : field("Name, for example order-summary", input("name", "", {required: "", pattern: "[a-z0-9][a-z0-9_\\-]{0,63}", title: "Lower-case letters, digits, - and _"})), p ? null : field("What it is for", input("description", "", {maxlength: 300})),
+      field("Instructions (system). Write variables as {{name}}", area("system", text("system")), "wide"), field("Message (user)", area("user", text("user")), "wide"),
+      field("Temperature (empty = model's default)", input("temperature", last?.settings.temperature, {type: "number", min: 0, max: 2, step: "any"})), field("What changed", input("note", "", {maxlength: 300})))],
+    "Save version", async f => {
+      const d = f.elements, messages = ["system", "user"].map(r => ({role: r, content: d[r].value})).filter(m => m.content.trim()), settings = {...(last?.settings || {})};
+      delete settings.temperature; if (d.temperature.value !== "") settings.temperature = Number(d.temperature.value);
+      await api(`prompts/${p ? p.name : d.name.value}/versions`, "POST", {messages, settings, note: d.note.value, description: p ? "" : d.description.value});
+    });
+}
+
+/* ---------------------------------------------------------------- evals */
+const STATUS = {queued: ["Waiting", "muted"], running: ["Running", "warn"], done: ["✓ Done", "good"], failed: ["✕ Failed", "bad"]};
+async function evals() {
+  const [{runs}, sets] = await Promise.all([api("runs"), api("datasets")]);
+  const list = el("div", {class: "scroll", id: "list"}), data = el("div", {class: "scroll", id: "sets"}), detail = el("div", {id: "run"});
+  $("view").replaceChildren(
+    el("section", {class: "card", style: "margin:0"}, el("div", {class: "head"}, el("h2", {}, "Eval runs"), el("span", {class: "muted"}, "Compare prompt versions on the same questions before one goes live"),
+      canChange() ? el("span", {class: "push"}, button("New run", () => newRun(sets), "main")) : null), list),
+    detail, el("section", {class: "card"}, el("div", {class: "head"}, el("h2", {}, "Datasets"), canChange() ? el("span", {class: "push"}, button("New dataset", () => newDataset(sets), "small")) : null), data));
+  openRun = runs.some(r => r.id === openRun) ? openRun : runs[0]?.id;
+  table("list", [["Started"], ["Prompt"], ["Versions"], ["Models"], ["Dataset"], ["Progress", 1], ["Status"], ["", 1]], runs.map(r => el("tr", {}, el("td", {}, time(r.created_at, true)), el("td", {}, r.prompt), el("td", {}, r.versions.join(", ")),
+    el("td", {class: "wrap"}, r.models.map(short).join(", ")), el("td", {}, r.dataset), num(`${r.finished_calls} of ${r.total_calls}`), el("td", {class: STATUS[r.status][1], title: r.error || ""}, STATUS[r.status][0]),
+    num(r.id === openRun ? el("span", {class: "muted"}, "shown below") : button("Show", () => { openRun = r.id; show(); }, "small")))), "No runs yet. Start one to compare two versions of a prompt.");
+  table("sets", [["Name"], ["Description"], ["Scoring"], ["Items", 1], ["", 1]], sets.datasets.map(d => el("tr", {}, el("td", {}, d.name), el("td", {class: "wrap"}, d.description), el("td", {class: "wrap"}, sets.scorers[d.scorer]), num(d.items.length), num(button("Show", () => showSet(d), "small")))), "No datasets yet.");
+  if (openRun) await showRun(detail, openRun);
+  if (runs.some(r => r.status === "queued" || r.status === "running")) timer = setTimeout(() => { if (!$("dialog").open) show(); else timer = setTimeout(show, 4000); }, 4000);
+}
+const short = m => m.split("/").pop();
+function describe(variables) { return Object.entries(variables).map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join("\n"); }
+async function showRun(target, id) {
+  const {run, summary, results} = await api("runs/" + id), best = f => Math.max(...summary.map(s => s[f] ?? -1)), least = f => Math.min(...summary.map(s => s[f] ?? Infinity));
+  const mark = (s, f, b, text) => el("td", {class: "n" + (s[f] != null && s[f] === b ? " best" : "")}, text);
+  const top = [best("accuracy"), least("p50_ms"), least("cost_per_answer_inr")];
+  const sum = el("div", {class: "scroll", id: "summary"}), all = el("div", {class: "scroll", id: "answers"});
+  target.replaceChildren(el("section", {class: "card"}, el("div", {class: "head"}, el("h2", {}, `${run.prompt}: versions ${run.versions.join(" and ")}`), el("span", {class: "muted"}, verdict(run, summary))), sum),
+    el("section", {class: "card"}, el("div", {class: "head"}, el("h2", {}, "Every answer"), el("span", {class: "muted"}, "✓ matches the expected answer")), all));
+  table("summary", [["Model"], ["Version"], ["Accuracy", 1], ["No answer", 1], ["Response time, p50", 1], ["p95", 1], ["Cost per answer", 1], ["Total cost", 1]], summary.map(s => el("tr", {}, el("td", {}, short(s.model)), el("td", {}, "Version " + s.version),
+    mark(s, "accuracy", top[0], s.accuracy == null ? "–" : `${pct(s.accuracy)} (${s.correct} of ${s.answered})`), num(s.failed || "–"), mark(s, "p50_ms", top[1], ms(s.p50_ms)), num(ms(s.p95_ms)), mark(s, "cost_per_answer_inr", top[2], s.cost_per_answer_inr == null ? "–" : inr(s.cost_per_answer_inr)), num(inr(s.cost_inr)))), "Results appear here as they arrive.");
+  const columns = run.models.flatMap(m => run.versions.map(v => [m, v])), items = [...new Set(results.map(r => r.item))];
+  table("answers", [["Question"], ["Expected"], ...columns.map(([m, v]) => [`${short(m)}, v${v}`])], items.map(i => { const r = results.filter(x => x.item === i);
+    return el("tr", {}, el("td", {class: "wrap", style: "white-space:pre-line"}, describe(r[0].variables)), el("td", {}, r[0].expected), ...columns.map(([m, v]) => { const x = r.find(y => y.model === m && y.version === v);
+      return !x ? el("td", {class: "muted"}, "…") : x.error ? el("td", {class: "muted", title: x.error}, "no answer") : el("td", {class: "wrap " + (x.correct ? "good" : "bad")}, (x.correct ? "✓ " : "✕ ") + (x.output || "(empty)").slice(0, 160)); })); }), "Answers appear here as they arrive.");
+}
+function verdict(run, summary) {
+  if (run.status !== "done") return run.error || "Still running";
+  const by = run.versions.map(v => { const s = summary.filter(x => x.version === v); const n = s.reduce((a, x) => a + x.answered, 0); return [v, s.reduce((a, x) => a + x.correct, 0) / n, n]; }).sort((a, b) => b[1] - a[1]);
+  if (by.length < 2) return "";
+  if (by[0][1] === by[1][1]) return `Both are equally accurate (${pct(by[0][1])}). Decide by time and cost.`;
+  return `Version ${by[0][0]} is more accurate: ${pct(by[0][1])} against ${pct(by[1][1])}, over ${by[0][2]} answers each.`;
+}
+function showSet(d) { info(d.name, el("div", {class: "scroll", id: "items", style: "margin-top:12px"})); table("items", [["Input"], ["Expected"]], d.items.map(i => el("tr", {}, el("td", {class: "wrap", style: "white-space:pre-line"}, describe(i.variables)), el("td", {class: "wrap"}, i.expected))), ""); }
+async function newRun(sets) {
+  const {prompts} = await api("prompts");
+  if (!prompts.length || !sets.datasets.length) { info("New run", el("p", {}, "You need a prompt and a dataset first.")); return; }
+  const versions = el("div", {class: "field"}), choose = select("prompt", prompts.map(p => [p.name, p.name]));
+  const fill = () => versions.replaceChildren(el("span", {}, "Versions"), ...prompts.find(p => p.name === choose.value).versions.slice(0, 8).map((v, i) => check("versions", `Version ${v.version} ${v.note ? "– " + v.note : ""}`, i < 2, v.version)));
+  choose.addEventListener("change", fill); fill();
+  const usual = ["groq/openai/gpt-oss-20b", "gemini/gemini-3.1-flash-lite"];
+  form("New eval run", [el("div", {class: "fields"}, field("Prompt", choose), field("Dataset", select("dataset", sets.datasets.map(d => [d.name, `${d.name} (${d.items.length} items)`]))), versions,
+    el("div", {class: "field"}, el("span", {}, "Models"), ...sets.models.map(m => check("models", short(m), usual.includes(m), m)))),
+    el("p", {class: "muted"}, "Every item is asked once per version and model. The free quotas are 100 calls a day for each Groq model.")], "Start run", async f => {
+      const picked = n => [...f.querySelectorAll(`[name=${n}]:checked`)].map(x => x.value);
+      openRun = (await api("runs", "POST", {prompt: f.elements.prompt.value, dataset: f.elements.dataset.value, versions: picked("versions").map(Number), models: picked("models")})).id;
+    });
+}
+function newDataset(sets) {
+  const area = el("textarea", {name: "items", rows: 8, required: "", placeholder: '{"variables": {"question": "Capital of France?"}, "expected": "Paris"}'});
+  form("New dataset", [el("div", {class: "fields"}, field("Name", input("name", "", {required: "", pattern: "[a-z0-9][a-z0-9_\\-]{0,63}", title: "Lower-case letters, digits, - and _"})), field("An answer is right if …", select("scorer", Object.entries(sets.scorers))),
+    field("Description", input("description", "", {maxlength: 300}), "wide"), field("Items: one JSON object per line, at most 100", area, "wide"))], "Create dataset", f => {
+      const items = area.value.split("\n").filter(l => l.trim()).map((l, i) => { try { return JSON.parse(l); } catch { throw new Error(`Line ${i + 1} is not valid JSON.`); } });
+      return api("datasets", "POST", {name: f.elements.name.value, scorer: f.elements.scorer.value, description: f.elements.description.value, items});
+    });
+}
+
+/* ---------------------------------------------------------------- activity */
+async function activity() {
+  const {entries} = await api("audit");
+  const text = d => Object.entries(d).filter(([, v]) => v !== null && v !== "" && !(Array.isArray(v) && !v.length)).map(([k, v]) => k.replace(/_/g, " ") + ": " + (v && typeof v === "object" && "to" in v ? `${v.from ?? "none"} → ${v.to ?? "none"}` : Array.isArray(v) ? v.join(", ") : v)).join("; ");
+  $("view").replaceChildren(el("section", {class: "card", style: "margin:0"}, el("div", {class: "head"}, el("h2", {}, "Activity"), el("span", {class: "muted"}, "Every change, newest first")), el("div", {class: "scroll", id: "list"})));
+  table("list", [["Time"], ["Who"], ["What"], ["Target"], ["Details"]], entries.map(e => el("tr", {}, el("td", {}, time(e.at, true)), el("td", {}, e.actor), el("td", {}, e.action), el("td", {}, e.target), el("td", {class: "wrap"}, text(e.detail)))), "Nothing has been changed yet.");
+}
+
+/* ---------------------------------------------------------------- frame */
+const TABS = {teams: ["Teams", teams], prompts: ["Prompts", prompts], evals: ["Evals", evals], activity: ["Activity", activity]};
+function fail(e) { $("error").textContent = e.message; $("error").hidden = false; }
+async function show() {
+  clearTimeout(timer);
+  document.querySelectorAll("#tabs button").forEach(b => { b.setAttribute("aria-pressed", b.dataset.tab === tab); b.setAttribute("aria-selected", b.dataset.tab === tab); });
+  try { await TABS[tab][1](); $("error").hidden = true; } catch (e) { fail(e); }
+}
+function signIn() {
+  form("Admin sign-in", [el("div", {class: "fields"}, field("Admin token (the ADMIN_TOKEN setting of this deployment)", input("token", "", {type: "password", required: "", autocomplete: "current-password"}), "wide"))], "Sign in", async f => { await api("login", "POST", {token: f.elements.token.value}); await session(); });
+}
+async function session() {
+  const s = await api("session"); role = s.role; judgeAccess = s.judge_access;
+  $("who").textContent = {admin: "Signed in as admin", judge: "Signed in as judge", viewer: "Looking around"}[role] || "";
+  const b = $("sign"); b.hidden = false; b.textContent = canChange() ? "Sign out" : "Admin sign-in";
+  b.onclick = canChange() ? async () => { await api("logout", "POST"); await start(); } : signIn;
+  $("welcome").hidden = canChange() || !judgeAccess;
+  $("welcome").replaceChildren(el("span", {}, "Judging this project? You can try everything without a password. You can change the teams you create; other teams stay as they are."),
+    button("Continue as judge", async () => { try { await api("judge", "POST"); await start(); } catch (e) { fail(e); } }, "main"));
+}
+async function start() {
+  await session();
+  $("tabs").hidden = role === null;
+  if (role === null) { $("view").replaceChildren(el("div", {class: "card empty"}, "Please sign in to see teams, prompts and evals.")); return; }
+  await show();
+}
+for (const [k, [label]] of Object.entries(TABS)) $("tabs").append(el("button", {role: "tab", "data-tab": k, onclick: () => { tab = k; location.hash = k; show(); }}, label));
+if (location.hash.slice(1) in TABS) tab = location.hash.slice(1);
+$("dialog").addEventListener("click", e => { if (e.target === $("dialog") && !$("dialog").querySelector("form")) $("dialog").close(); });
+start().catch(fail);
+</script>
+</body>
+</html>

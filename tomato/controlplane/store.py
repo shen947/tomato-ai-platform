@@ -72,16 +72,19 @@ class ControlPlaneStore:
         cache_enabled: bool = True,
         cache_threshold: float | None = None,
         cache_ttl_s: int | None = None,
+        is_system: bool = False,
+        created_by: str = "eval-hook",
     ) -> Team:
         if routing_policy not in VALID_POLICIES:
             raise ValueError(f"routing_policy must be one of {sorted(VALID_POLICIES)}")
         team_id = "team_" + uuid.uuid4().hex[:12]
         row = await self.pool.fetchrow(
             """INSERT INTO teams (id, name, routing_policy, rpm_limit, budget_inr, token_budget, blocked_topics,
-                                  cache_enabled, cache_threshold, cache_ttl_s)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *""",
+                                  cache_enabled, cache_threshold, cache_ttl_s, is_system,
+                                  created_by)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *""",
             team_id, name, routing_policy, rpm_limit, budget_inr, token_budget, blocked_topics or [],
-            cache_enabled, cache_threshold, cache_ttl_s,
+            cache_enabled, cache_threshold, cache_ttl_s, is_system, created_by,
         )
         return _row_to_team(row)
 

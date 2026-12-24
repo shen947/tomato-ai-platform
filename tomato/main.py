@@ -3,13 +3,16 @@ plane; they share nothing but Postgres/Redis, so they can be split into separate
 by mounting different routers (see ARCHITECTURE.md)."""
 import asyncio
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from redis.asyncio import Redis
 
 from .config import Settings, get_settings
-from .controlplane import dashboard, eval_hooks
+from .controlplane import admin, dashboard, eval_hooks
+from .controlplane.prompts import PromptError, PromptRegistry
 from .controlplane.store import ControlPlaneStore
 from .db import create_pool, run_migrations
 from .gateway import api as gateway_api
@@ -21,6 +24,7 @@ from .gateway.router import Router
 from .gateway.tracing import Tracer
 from .gateway.usage import Ledger
 from .keepalive import keep_awake
+from .seed import seed_demo
 
 
 def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
@@ -42,7 +46,11 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
         app.state.ledger = Ledger(pool)
         app.state.limiter = Limiter(redis, app.state.ledger, settings.default_rpm)
         app.state.tracer = Tracer(redis, app.state.ledger.spawn)
+        app.state.prompts = PromptRegistry(pool)
+        app.state.sessions = admin.Sessions(settings)
         app.state.metrics_cache = {}
+        if settings.seed_demo:
+            await seed_demo(pool, redis, app.state.prompts)
         pinger = asyncio.create_task(keep_awake(settings.render_external_url)) if settings.render_external_url else None
         yield
         if pinger:
@@ -56,6 +64,13 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
     app = FastAPI(title="Tomato AI Platform", lifespan=lifespan)
     app.include_router(gateway_api.router)
     app.include_router(dashboard.router)
+    app.include_router(admin.router)
+    app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
+
+    @app.exception_handler(PromptError)
+    async def show_prompt_error(_: Request, e: PromptError):
+        return JSONResponse({"detail": str(e)}, status_code=400)
+
     if settings.enable_eval_hooks:
         app.include_router(eval_hooks.router)
 

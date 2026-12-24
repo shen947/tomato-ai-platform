@@ -30,6 +30,7 @@ class FakeUpstream:
 
     def __init__(self):
         self.script: dict[str, list[int]] = {"groq": [], "gemini": []}
+        self.answer = None  # or a function (provider, body) -> text
         self.finish_reason = "stop"
         self.judge_says = '{"same": true}'
         self.judged: list[dict] = []
@@ -55,6 +56,8 @@ class FakeUpstream:
         if status != 200:
             return httpx.Response(status, json={"error": {"message": f"{provider} says {status}"}})
         text = self.replies.pop(0) if self.replies else f"hello from {provider}"
+        if self.answer:
+            text = self.answer(provider, body)
         if "content filter" in str(body["messages"][0].get("content")):
             text = json.dumps({"topic": self.blocked_topic})
         usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}

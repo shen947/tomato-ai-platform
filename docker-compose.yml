@@ -18,6 +18,14 @@ services:
     <<: *app
     command: python -m tomato.workers.traces
     restart: unless-stopped
+  eval-runner:
+    <<: *app
+    command: python -m tomato.workers.evals
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/postgres
+      REDIS_URL: redis://redis:6379/0
+      GATEWAY_URL: http://gateway:8000
+    restart: unless-stopped
   db:
     image: pgvector/pgvector:pg16
     environment: {POSTGRES_PASSWORD: postgres}
