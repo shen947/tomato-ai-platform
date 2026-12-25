@@ -107,6 +107,11 @@ while others test it. Sessions are signed cookies (HttpOnly, SameSite=Strict) an
 custom header, which together stop cross-site requests. The admin token cannot be the default one on
 a deployed service.
 
+**The refund agent proposes, its tools decide.** `issue_refund` checks ownership, amount, age, earlier
+refunds and the ₹2,000 limit itself, so a customer who talks the model into something still gets a
+refusal. The agent only reaches models over HTTP through the gateway, with its own team key and a
+protected registry prompt. Its calls carry `X-Tomato-Session`, which groups them in the dashboard.
+
 **PII redaction is one-way.** Real values are not put back into the answer. Agents must therefore
 look customers up by order ID, not by phone number. Patterns ignore checksums on purpose: hiding a
 mistyped ID is harmless, leaking it is not. A bare 10-digit number starting with 6-9 is treated as
@@ -136,6 +141,7 @@ the response header says `x-tomato-topic-check: degraded`.
 |---|---|---|
 | Gateway, control-plane API, dashboard | `uvicorn tomato.main:app` | Providers, Redis, Postgres |
 | Trace worker | `python -m tomato.workers.traces` | Redis, Postgres |
+| Refund agent | in the web process, or alone: `uvicorn tomato.agent.api:app` | Gateway (over HTTP, like any app), Postgres |
 | Eval runner | `python -m tomato.workers.evals` | Gateway (over HTTP, like any app), Redis, Postgres |
 
 `docker-compose.yml` runs them as separate services. The free hosting plan has no background

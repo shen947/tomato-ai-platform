@@ -72,7 +72,8 @@ def route_headers(route: RouteResult) -> dict[str, str]:
 async def chat_completions(request: Request, ctx: AuthContext = Depends(require_key),
                            x_tomato_chaos: str | None = Header(default=None),
                            x_tomato_cache: str | None = Header(default=None),
-                           x_tomato_fallback: str | None = Header(default=None)):
+                           x_tomato_fallback: str | None = Header(default=None),
+                           x_tomato_session: str | None = Header(default=None)):
     state = request.app.state
     try:
         body = await request.json()
@@ -99,7 +100,7 @@ async def chat_completions(request: Request, ctx: AuthContext = Depends(require_
     body, redacted = redact_body(body)  # from here on nobody sees the original text
     trace = Trace(ctx.team.id, ctx.key_id, ctx.team.routing_policy, body.get("model"), bool(body.get("stream")),
                   request.state.started, redacted=redacted, input_preview=user_text(body["messages"]),
-                  prompt=prompt and prompt.label)
+                  prompt=prompt and prompt.label, session=x_tomato_session and x_tomato_session[:64])
     try:
         response = await _serve(state, ctx, body, schema, redacted, parse_chaos(x_tomato_chaos), x_tomato_cache,
                                 pinned, trace)

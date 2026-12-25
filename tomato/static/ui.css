@@ -23,7 +23,7 @@ h1 { font-size: 20px; margin: 0; letter-spacing: -.01em; }
 h1 span { color: var(--brand); }
 h2 { font-size: 14px; margin: 0; font-weight: 600; }
 a { color: inherit; }
-nav { display: flex; gap: 16px; color: var(--ink-2); }
+nav { display: flex; flex-wrap: wrap; gap: 0 16px; color: var(--ink-2); white-space: nowrap; }
 .right { margin-left: auto; display: flex; align-items: center; gap: 14px; }
 .muted { color: var(--ink-2); }
 .range { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; background: var(--card); overflow: hidden; }
@@ -106,3 +106,18 @@ label { display: block; } label > span, .field > span { display: block; color: v
 .wrap { white-space: normal; min-width: 180px; }
 .best { font-weight: 700; }
 @media (max-width: 600px) { .fields { grid-template-columns: 1fr; } }
+
+/* ---- refund agent ---- */
+.agent { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 16px; align-items: start; margin-bottom: 40px; }
+.orders { list-style: none; margin: 0; padding: 0; }
+.orders li { border-top: 1px solid var(--grid); padding: 10px 0; } .orders li:first-child { border-top: 0; padding-top: 0; }
+.orders p { margin: 2px 0 6px; color: var(--ink-2); font-size: 13px; }
+.orders .btn { white-space: normal; text-align: left; }
+.chat { display: flex; flex-direction: column; min-height: 560px; }
+.log { flex: 1; overflow-y: auto; max-height: 62vh; padding: 4px 2px; }
+.said { max-width: 78%; width: fit-content; border-radius: 12px; padding: 9px 13px; margin: 10px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.said.me { margin-left: auto; background: var(--ink); color: var(--card); border-bottom-right-radius: 3px; }
+.said.it { background: var(--page); border-bottom-left-radius: 3px; }
+.step { color: var(--ink-2); font-size: 13px; margin: 5px 0 5px 4px; overflow-wrap: anywhere; } .step a { color: inherit; }
+.ask { display: flex; gap: 8px; margin-top: 12px; } .ask input { flex: 1; }
+@media (max-width: 900px) { .agent { grid-template-columns: 1fr; } .chat { order: -1; min-height: 440px; } }

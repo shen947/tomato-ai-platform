@@ -10,7 +10,7 @@
 <body>
 <header>
   <h1><span>Tomato</span> AI Platform</h1>
-  <nav><a href="/dashboard" aria-current="page">Dashboard</a><a href="/admin">Admin</a><a href="/docs">API docs</a><a href="https://github.com/shen947/tomato-ai-platform">Code</a></nav>
+  <nav><a href="/dashboard" aria-current="page">Dashboard</a><a href="/admin">Admin</a><a href="/agent">Refund agent</a><a href="/docs">API docs</a><a href="https://github.com/shen947/tomato-ai-platform">Code</a></nav>
   <div class="right">
     <span class="muted" id="updated">Loading…</span>
     <div class="range" role="group" aria-label="Time range">
@@ -122,7 +122,8 @@ function render(m, list) {
     m.models.map(x => el("tr", {}, el("td", {}, x.model), num(count(x.requests)), num(ms(x.p50)), num(ms(x.p95)), num(count(x.tokens)), num(inr(x.spend_inr)))),
     "No model has answered in this period.");
   $("health").replaceChildren(...Object.entries(m.providers).flatMap(([name, b], i) => [el("span", {style: i ? "margin-left:16px" : ""}, `${name}: `), el("span", {class: b.state === "closed" ? "good" : "bad"}, b.state === "closed" ? "✓ available" : b.state === "open" ? "✕ paused by circuit breaker" : "… being tested")]));
-  $("queue").textContent = m.traces_waiting ? `${count(m.traces_waiting)} traces waiting to be stored` : "Select a request to see its path";
+  if (session) $("queue").replaceChildren(`Only conversation ${session}, newest first. `, el("a", {href: "/dashboard"}, "Show all"));
+  else $("queue").textContent = m.traces_waiting ? `${count(m.traces_waiting)} traces waiting to be stored` : "Select a request to see its path";
 
   table("traces", [["Time"], ["Team"], ["Result"], ["Model"], ["Cache"], ["Tokens", 1], ["Cost", 1], ["Time taken", 1]],
     list.map(r => {
@@ -171,13 +172,14 @@ async function showTrace(id) {
 }
 $("detail").addEventListener("click", e => { if (e.target === $("detail")) $("detail").close(); });
 
+const session = new URLSearchParams(location.search).get("session");
 let last, loading = false;
 async function load() {
   if (document.hidden || loading) return;  // a hidden tab must not keep the database awake
   loading = true;
   const asked = hours;
   try {
-    const [m, l] = await Promise.all([api("/api/metrics?hours=" + asked), api("/api/traces?limit=50&hours=" + asked)]);
+    const [m, l] = await Promise.all([api("/api/metrics?hours=" + asked), api("/api/traces?limit=50&hours=" + asked + (session ? "&session=" + encodeURIComponent(session) : ""))]);
     if (asked === hours) { last = [m, l.traces]; render(...last); $("error").hidden = true; }
   } catch (e) { $("error").textContent = e.message; $("error").hidden = false; }
   loading = false;
@@ -194,6 +196,7 @@ addEventListener("resize", () => { if (last) { latencyChart(last[0].series); vol
 document.addEventListener("visibilitychange", load);
 choose([1, 24, 168].includes(hours) ? hours : 24);
 setInterval(load, 15000);
+if (session) setTimeout(() => $("traces").scrollIntoView({behavior: "smooth", block: "center"}), 1200);
 </script>
 </body>
 </html>

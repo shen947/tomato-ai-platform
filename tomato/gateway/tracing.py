@@ -32,6 +32,7 @@ class Trace:
     stream: bool
     started: float                      # perf_counter() when the request arrived
     request_id: str = ""
+    session: str | None = None          # X-Tomato-Session: one conversation of an app
     prompt: str | None = None           # "name@version" from the prompt registry
     status: int = 200
     error_code: str | None = None
@@ -83,7 +84,7 @@ class Trace:
             "request_id": self.request_id, "started_at": started_at.isoformat(), "team_id": self.team_id,
             "key_id": self.key_id, "outcome": self.outcome, "status": self.status, "error_code": self.error_code,
             "requested_model": str(self.requested_model or "auto")[:200], "policy": self.policy,
-            "provider": self.provider, "prompt": self.prompt, "model": self.model, "stream": self.stream, "fallback": self.fallback,
+            "provider": self.provider, "prompt": self.prompt, "session": self.session, "model": self.model, "stream": self.stream, "fallback": self.fallback,
             "cache": self.cache, "cache_similarity": self.cache_similarity,
             "prompt_tokens": self.usage.prompt_tokens, "completion_tokens": self.usage.completion_tokens,
             "cost_inr": round(self.cost_inr, 8), "saved_inr": round(self.saved_inr, 8),

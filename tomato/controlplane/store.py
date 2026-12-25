@@ -116,3 +116,15 @@ class ControlPlaneStore:
 
     def invalidate_cache(self) -> None:
         self._key_cache.clear()
+
+
+async def system_key(store: ControlPlaneStore, team_name: str, **limits) -> str:
+    """An API key for one of the platform's own apps. It is made on every start and only exists in
+    that process's memory. Keys of the last hour stay valid, because during a deploy the old
+    process is still working."""
+    team_id = await store.pool.fetchval("SELECT id FROM teams WHERE is_system AND name = $1", team_name)
+    if team_id is None:
+        team_id = (await store.create_team(team_name, cache_enabled=False, is_system=True, created_by="system", **limits)).id
+    await store.pool.execute(
+        "UPDATE api_keys SET revoked = TRUE WHERE team_id = $1 AND created_at < now() - interval '1 hour'", team_id)
+    return (await store.create_key(team_id))[1]

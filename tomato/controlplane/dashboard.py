@@ -119,18 +119,19 @@ async def metrics(request: Request, hours: int = Query(default=24), _: bool = De
 
 
 SUMMARY = """request_id, started_at, t.team_id, teams.name AS team, outcome, status, error_code, requested_model, provider,
-             prompt, model, stream, fallback, cache, cache_similarity, prompt_tokens, completion_tokens, cost_inr::float8,
+             prompt, session, model, stream, fallback, cache, cache_similarity, prompt_tokens, completion_tokens, cost_inr::float8,
              saved_inr::float8, latency_ms, first_byte_ms, overhead_ms"""
 
 
 @router.get("/api/traces")
 async def traces(request: Request, limit: int = Query(default=50, ge=1, le=200), team_id: str | None = None,
-                 outcome: str | None = None, hours: int = Query(default=24, ge=1, le=336), _: bool = Depends(viewer)):
+                 session: str | None = None, outcome: str | None = None, hours: int = Query(default=24, ge=1, le=336), _: bool = Depends(viewer)):
     rows = await request.app.state.store.pool.fetch(
         f"""SELECT {SUMMARY} FROM traces t LEFT JOIN teams ON teams.id = t.team_id
             WHERE started_at >= $1 AND ($2::text IS NULL OR t.team_id = $2) AND ($3::text IS NULL OR outcome = $3)
+                  AND ($5::text IS NULL OR session = $5)
             ORDER BY started_at DESC LIMIT $4""",
-        datetime.now(timezone.utc) - timedelta(hours=hours), team_id, outcome, limit)
+        datetime.now(timezone.utc) - timedelta(hours=hours), team_id, outcome, limit, session)
     return {"traces": [dict(r) for r in rows]}
 
 

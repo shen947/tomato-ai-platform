@@ -20,7 +20,7 @@ from redis.exceptions import RedisError
 from ..config import get_settings
 from ..controlplane.evals import QUEUE, WORKING, score
 from ..controlplane.prompts import PromptError, PromptRegistry
-from ..controlplane.store import ControlPlaneStore
+from ..controlplane.store import ControlPlaneStore, system_key
 from ..db import create_pool, run_migrations
 from ..gateway.guardrails import install_log_redaction, message_text
 
@@ -41,15 +41,7 @@ class EvalRunner:
         self.api_key = ""
 
     async def prepare(self) -> None:
-        """A fresh API key on every start: it only ever exists in this process's memory. Keys of
-        the last hour stay valid, because during a deploy the old runner is still working."""
-        store = ControlPlaneStore(self.pool)
-        team_id = await self.pool.fetchval("SELECT id FROM teams WHERE is_system AND name = $1", TEAM_NAME)
-        if team_id is None:
-            team_id = (await store.create_team(TEAM_NAME, cache_enabled=False, is_system=True, created_by="system")).id
-        await self.pool.execute(
-            "UPDATE api_keys SET revoked = TRUE WHERE team_id = $1 AND created_at < now() - interval '1 hour'", team_id)
-        _, self.api_key = await store.create_key(team_id)
+        self.api_key = await system_key(ControlPlaneStore(self.pool), TEAM_NAME)
         # Whatever a previous runner (or a wiped Redis) left unfinished
         await self.redis.delete(WORKING)
         queued = {x.decode() for x in await self.redis.lrange(QUEUE, 0, -1)}

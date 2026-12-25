@@ -10,6 +10,8 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from redis.asyncio import Redis
 
+from .agent import api as agent_api
+from .agent.core import RefundAgent, ensure_prompt
 from .config import Settings, get_settings
 from .controlplane import admin, dashboard, eval_hooks
 from .controlplane.prompts import PromptError, PromptRegistry
@@ -49,6 +51,9 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
         app.state.prompts = PromptRegistry(pool)
         app.state.sessions = admin.Sessions(settings)
         app.state.metrics_cache = {}
+        await ensure_prompt(app.state.prompts)
+        agent_gateway = agent_api.gateway_client(settings)
+        app.state.agent = RefundAgent(pool, agent_gateway)
         if settings.seed_demo:
             await seed_demo(pool, redis, app.state.prompts)
         pinger = asyncio.create_task(keep_awake(settings.render_external_url)) if settings.render_external_url else None
@@ -56,6 +61,7 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
         if pinger:
             pinger.cancel()
         await app.state.ledger.drain()  # finish background writes before closing connections
+        await agent_gateway.aclose()
         for p in providers.values():
             await p.aclose()
         await redis.aclose()
@@ -65,6 +71,7 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
     app.include_router(gateway_api.router)
     app.include_router(dashboard.router)
     app.include_router(admin.router)
+    app.include_router(agent_api.router)
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
     @app.exception_handler(PromptError)

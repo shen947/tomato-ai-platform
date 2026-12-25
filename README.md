@@ -46,6 +46,17 @@ pytest -q
 Tests use a real Postgres and Redis, and fake Groq/Gemini upstreams (`httpx.MockTransport`), so
 fallback, chaos and circuit-breaker behaviour is tested without spending tokens.
 
+## Refund agent
+
+`/agent` is a support chat for a sample customer. The agent looks up orders, refunds, or hands over
+to a human, and shows every model and tool call. *See its traces* opens the same calls in the
+dashboard, and *Simulate an outage* sends the chaos header with every call. For scripts:
+
+```bash
+curl -X POST localhost:8000/api/agent/chat -H 'content-type: application/json' \
+  -d '{"message": "The garlic naan is missing from order 48213."}'
+```
+
 ## Prompts and evals
 
 An app names a prompt instead of sending its text. The live version is used, or the one it asks for:
@@ -109,7 +120,7 @@ Live: https://tomato-ai-platform-3y9b.onrender.com
 | M5 | Guardrails: PII redaction (provider and logs), blocked topics, JSON-schema repair | ✅ |
 | M6 | Prompt registry (versions, variables, promotion without a deploy) and evals (versions × models on accuracy, latency, cost) | ✅ |
 | M7 | A trace per request through a queue, dashboard with p50/p95, error rate and spend by team | ✅ |
-| M8 | Refund agent | ⏳ |
+| M8 | Refund agent with tools on a mock orders database, running through the gateway: `/agent` | ✅ |
 | G1 | Admin UI for teams, keys, budgets, policies, prompts and evals | ✅ |
 | G2, G3, bonus | Load test, shadow traffic, MCP | ⏳ |
 

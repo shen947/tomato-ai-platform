@@ -30,6 +30,7 @@ class FakeUpstream:
 
     def __init__(self):
         self.script: dict[str, list[int]] = {"groq": [], "gemini": []}
+        self.messages: list[dict] = []  # whole assistant messages to answer with, in order
         self.answer = None  # or a function (provider, body) -> text
         self.finish_reason = "stop"
         self.judge_says = '{"same": true}'
@@ -70,6 +71,8 @@ class FakeUpstream:
                 "function": {"name": body["tools"][0]["function"]["name"], "arguments": "{\"order_id\": \"42\"}"}}]}
         else:
             message = {"role": "assistant", "content": text}
+        if self.messages:
+            message = {"role": "assistant", **self.messages.pop(0)}
         if body.get("stream"):
             chunks = [
                 {"id": "c1", "object": "chat.completion.chunk", "model": body["model"],

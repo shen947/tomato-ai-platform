@@ -18,6 +18,14 @@ services:
     <<: *app
     command: python -m tomato.workers.traces
     restart: unless-stopped
+  refund-agent:
+    <<: *app
+    command: uvicorn tomato.agent.api:app --host 0.0.0.0 --port 8001
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/postgres
+      REDIS_URL: redis://redis:6379/0
+      GATEWAY_URL: http://gateway:8000
+    ports: ["8001:8001"]
   eval-runner:
     <<: *app
     command: python -m tomato.workers.evals
