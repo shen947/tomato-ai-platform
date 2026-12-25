@@ -84,6 +84,7 @@ class TraceWorker:
             return
         self.last_housekeeping = time.monotonic()
         await self.pool.execute(f"DELETE FROM traces WHERE started_at < now() - interval '{KEEP_TRACES}'")
+        await self.pool.execute(f"DELETE FROM shadow_results WHERE created_at < now() - interval '{KEEP_TRACES}'")
         await self.pool.execute("DELETE FROM semantic_cache WHERE expires_at < now()")
 
     async def run(self) -> None:

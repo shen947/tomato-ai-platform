@@ -34,7 +34,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 
 from .providers import DEFAULT_CATALOG, ModelInfo, ProviderError, prepare_messages
-from .resilience import CircuitBreaker, LatencyTracker, backoff_delay
+from .resilience import BreakerState, CircuitBreaker, LatencyTracker, backoff_delay
 
 log = logging.getLogger(__name__)
 
@@ -123,6 +123,17 @@ class Router:
 
     def _cooling_down(self, model: ModelInfo) -> bool:
         return self.cooldown_until.get(model.qualified_name, 0) > time.monotonic()
+
+    def healthy(self, model: ModelInfo) -> bool:
+        return self.breakers[model.provider].state == BreakerState.CLOSED and not self._cooling_down(model)
+
+    async def ask_directly(self, model: ModelInfo, body: dict) -> dict:
+        """One try, without fallback and without telling the circuit breaker. For shadow traffic."""
+        try:
+            async with asyncio.timeout(self.settings.provider_timeout_s):
+                return await self.providers[model.provider].complete(self._upstream_body(body, model))
+        except TimeoutError:
+            raise ProviderError(model.provider, None, "timed out") from None
 
     def provider_names(self) -> list[str]:
         return sorted(self.providers)

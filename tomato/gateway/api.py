@@ -21,6 +21,7 @@ from .guardrails import OutputSchema, message_text, redact_body, user_text
 from .limits import LimitExceeded, Reservation, new_request_id
 from .providers import ProviderError
 from .router import AllProvidersFailed, CallerError, RouteResult
+from .shadow import Primary
 from .tracing import Trace
 from .usage import Usage, estimate_prompt_tokens, parse_usage
 
@@ -140,6 +141,8 @@ async def _serve(state, ctx: AuthContext, body: dict, schema: OutputSchema | Non
         return fail(429, e.message, err_type, e.code, headers)
     trace.request_id = reservation.request_id
     meter = Meter(state, ctx, reservation, body, trace)
+    meter.may_shadow = not chaos and not pinned  # neither outage tests nor evals
+    meter.schema = schema
 
     try:
         started = time.perf_counter()
@@ -192,6 +195,7 @@ async def _serve(state, ctx: AuthContext, body: dict, schema: OutputSchema | Non
         trace.output_preview = message_text(data)
         meter.add_to_response(data)
         meter.remember(found, data)
+        meter.shadow(route, data["choices"][0]["message"], trace.model_ms)
         extra = {**route_headers(route), **extra, "x-tomato-cost-inr": f"{cost:.8f}"}
         if body.get("stream"):  # JSON must be checked as a whole, so it is streamed after the fact
             return StreamingResponse(_replay(data, body), media_type="text/event-stream", headers=extra)
@@ -235,6 +239,7 @@ class Meter:
     def __init__(self, state, ctx: AuthContext, reservation: Reservation, body: dict, trace: Trace | None = None):
         self.state, self.ctx, self.reservation, self.body = state, ctx, reservation, body
         self.trace = trace
+        self.may_shadow, self.schema = False, None
         self.done = False
         self.streaming = False
         self.earlier_usage, self.earlier_cost = Usage(), 0.0  # a first reply that needed repair
@@ -273,6 +278,11 @@ class Meter:
     def remember(self, found: Lookup, data: dict) -> None:
         if found.storable and (answer := cacheable_answer(data)):
             self.state.ledger.spawn(self.state.cache.store(self.ctx.team, found, answer))
+
+    def shadow(self, route: RouteResult, message: dict, ms: float) -> None:
+        if self.may_shadow:
+            self.state.shadow.maybe(self.ctx.team, self.body, self.schema, Primary(
+                self.reservation.request_id, self.ctx.key_id, route.model.qualified_name, message, ms, self.trace.cost_inr))
 
     def add_to_response(self, data: dict) -> None:
         """After a repair the caller pays for two calls, so `usage` must show both."""
@@ -320,7 +330,7 @@ async def _sse(chunks, route: RouteResult, meter: Meter, body: dict, found: Look
     wants_usage = bool((body.get("stream_options") or {}).get("include_usage"))
     usage, output_chars = None, 0
     text, finish_reason, last = [], None, {}  # collected for the cache
-    completed = False
+    completed, tool_deltas = False, []
     try:
         try:
             async for chunk in chunks:
@@ -331,6 +341,7 @@ async def _sse(chunks, route: RouteResult, meter: Meter, body: dict, found: Look
                     text.append(delta.get("content") or "")
                     finish_reason = choice.get("finish_reason") or finish_reason
                     if delta.get("tool_calls"):
+                        tool_deltas += delta["tool_calls"]
                         finish_reason = "tool_calls"
                     output_chars += len(json.dumps(choice.get("delta") or {}, ensure_ascii=False))
                 if chunk.get("choices") or wants_usage:
@@ -346,6 +357,10 @@ async def _sse(chunks, route: RouteResult, meter: Meter, body: dict, found: Look
             "choices": [{"message": {"content": "".join(text)}, "finish_reason": finish_reason}],
             "usage": usage and {"prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens,
                                 "total_tokens": usage.total_tokens}})
+        if finish_reason != "error":
+            before_model = meter.trace.first_byte_ms - meter.trace.model_ms
+            meter.shadow(route, {"content": "".join(text), "tool_calls": merge_tool_calls(tool_deltas)},
+                         meter.trace.elapsed_ms() - before_model)
         completed = True
         yield "data: [DONE]\n\n"
     finally:
@@ -353,6 +368,17 @@ async def _sse(chunks, route: RouteResult, meter: Meter, body: dict, found: Look
         meter.trace.client_gone = not completed
         meter.trace.output_preview = "".join(text)
         meter.state.tracer.emit(meter.trace)
+
+
+def merge_tool_calls(deltas: list[dict]) -> list[dict]:
+    """Streamed tool calls arrive in pieces: the name first, then parts of the arguments."""
+    calls: dict[int, dict] = {}
+    for d in deltas:
+        call = calls.setdefault(d.get("index") or 0, {"function": {"name": "", "arguments": ""}})
+        part = d.get("function") or {}
+        call["function"]["name"] += part.get("name") or ""
+        call["function"]["arguments"] += part.get("arguments") or ""
+    return [calls[i] for i in sorted(calls)]
 
 
 async def _replay(data: dict, body: dict):

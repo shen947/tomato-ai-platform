@@ -32,6 +32,8 @@ class Team:
     cache_enabled: bool = True
     cache_threshold: float | None = None
     cache_ttl_s: int | None = None
+    shadow_model: str | None = None
+    shadow_percent: int = 100
 
 
 @dataclass
@@ -52,6 +54,8 @@ def _row_to_team(row) -> Team:
         cache_enabled=row["cache_enabled"],
         cache_threshold=row["cache_threshold"],
         cache_ttl_s=row["cache_ttl_s"],
+        shadow_model=row["shadow_model"],
+        shadow_percent=row["shadow_percent"],
     )
 
 
@@ -74,6 +78,8 @@ class ControlPlaneStore:
         cache_ttl_s: int | None = None,
         is_system: bool = False,
         created_by: str = "eval-hook",
+        shadow_model: str | None = None,
+        shadow_percent: int = 100,
     ) -> Team:
         if routing_policy not in VALID_POLICIES:
             raise ValueError(f"routing_policy must be one of {sorted(VALID_POLICIES)}")
@@ -81,10 +87,10 @@ class ControlPlaneStore:
         row = await self.pool.fetchrow(
             """INSERT INTO teams (id, name, routing_policy, rpm_limit, budget_inr, token_budget, blocked_topics,
                                   cache_enabled, cache_threshold, cache_ttl_s, is_system,
-                                  created_by)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *""",
+                                  created_by, shadow_model, shadow_percent)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *""",
             team_id, name, routing_policy, rpm_limit, budget_inr, token_budget, blocked_topics or [],
-            cache_enabled, cache_threshold, cache_ttl_s, is_system, created_by,
+            cache_enabled, cache_threshold, cache_ttl_s, is_system, created_by, shadow_model, shadow_percent,
         )
         return _row_to_team(row)
 

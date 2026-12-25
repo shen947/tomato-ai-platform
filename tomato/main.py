@@ -23,6 +23,7 @@ from .gateway.guardrails import TopicGuard, install_log_redaction
 from .gateway.limits import Limiter
 from .gateway.providers import build_providers
 from .gateway.router import Router
+from .gateway.shadow import Shadow
 from .gateway.tracing import Tracer
 from .gateway.usage import Ledger
 from .keepalive import keep_awake
@@ -47,6 +48,7 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
         app.state.cache = SemanticCache(pool, app.state.embedder, app.state.router, settings)
         app.state.ledger = Ledger(pool)
         app.state.limiter = Limiter(redis, app.state.ledger, settings.default_rpm)
+        app.state.shadow = Shadow(pool, app.state.router, app.state.embedder, app.state.ledger)
         app.state.tracer = Tracer(redis, app.state.ledger.spawn)
         app.state.prompts = PromptRegistry(pool)
         app.state.sessions = admin.Sessions(settings)

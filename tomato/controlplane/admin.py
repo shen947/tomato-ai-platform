@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from redis.exceptions import RedisError
 
+from ..gateway.shadow import report
 from ..gateway.usage import month_start
 from .evals import SCORERS, create_dataset, create_run, summarise
 from .prompts import PromptError, find_variables
@@ -156,6 +157,8 @@ class TeamIn(Strict):
     cache_enabled: bool = True
     cache_threshold: float | None = Field(default=None, ge=0.5, le=1)
     cache_ttl_s: int | None = Field(default=None, ge=1, le=30 * 86400)
+    shadow_model: str | None = None
+    shadow_percent: int = Field(default=100, ge=1, le=100)
 
     def clean(self) -> dict:
         """Only the fields that were sent, ready for the database."""
@@ -174,6 +177,11 @@ class TeamPatch(TeamIn):
     name: str = Field(default="", min_length=1, max_length=80)
 
 
+def _known_shadow_model(request: Request, values: dict) -> None:
+    if values.get("shadow_model") and request.app.state.router.find_model(values["shadow_model"]) is None:
+        raise HTTPException(400, f"Unknown shadow model: {values['shadow_model']}.")
+
+
 async def _team_for_change(request: Request, team_id: str, role: str):
     team = await request.app.state.store.pool.fetchrow("SELECT * FROM teams WHERE id = $1", team_id)
     if team is None:
@@ -187,7 +195,7 @@ async def _team_for_change(request: Request, team_id: str, role: str):
 async def list_teams(request: Request, _: str = Depends(may_look)):
     rows = await request.app.state.store.pool.fetch(
         """SELECT t.id, t.name, t.routing_policy, t.rpm_limit, t.budget_inr::float8, t.token_budget, t.blocked_topics,
-                  t.cache_enabled, t.cache_threshold, t.cache_ttl_s, t.is_system, t.created_by, t.created_at,
+                  t.cache_enabled, t.cache_threshold, t.cache_ttl_s, t.shadow_model, t.shadow_percent, t.is_system, t.created_by, t.created_at,
                   u.tokens, u.inr AS spent_inr,
                   (SELECT COALESCE(json_agg(json_build_object('id', k.id, 'prefix', k.key_prefix, 'created_at', k.created_at)
                           ORDER BY k.created_at), '[]') FROM api_keys k WHERE k.team_id = t.id AND NOT k.revoked) AS keys
@@ -198,6 +206,7 @@ async def list_teams(request: Request, _: str = Depends(may_look)):
            ORDER BY (t.created_by = 'eval-hook'), t.created_at DESC LIMIT 200""", month_start())
     defaults = request.app.state.settings
     return {"teams": [{**dict(r), "keys": json.loads(r["keys"])} for r in rows],
+            "models": [m.qualified_name for m in request.app.state.router.catalog],
             "defaults": {"rpm_limit": defaults.default_rpm, "cache_threshold": defaults.cache_threshold,
                          "cache_ttl_s": defaults.cache_ttl_s}}
 
@@ -206,6 +215,7 @@ async def list_teams(request: Request, _: str = Depends(may_look)):
 async def create_team(request: Request, body: TeamIn, role: str = Depends(may_change)):
     store = request.app.state.store
     values = body.clean()
+    _known_shadow_model(request, values)
     team = await store.create_team(**values, created_by=role)
     _, raw_key = await store.create_key(team.id)
     await audit(store.pool, role, "created team", team.id, **values)
@@ -216,6 +226,7 @@ async def create_team(request: Request, body: TeamIn, role: str = Depends(may_ch
 async def change_team(request: Request, team_id: str, body: TeamPatch, role: str = Depends(may_change)):
     before = await _team_for_change(request, team_id, role)
     values = body.clean()
+    _known_shadow_model(request, values)
     if values:
         store = request.app.state.store
         # Column names come from the fixed fields of TeamPatch, never from the request.
@@ -373,6 +384,23 @@ async def show_run(request: Request, run_id: str, _: str = Depends(may_look)):
            WHERE run_id = $1 ORDER BY e.item, e.model, e.version""", run_id, run["dataset"])
     return {"run": dict(run), "summary": await summarise(db, run_id),
             "results": [{**dict(r), "variables": json.loads(r["variables"] or "{}")} for r in results]}
+
+
+# ------------------------------------------------------------------ shadow traffic
+@api.get("/shadow")
+async def shadow_report(request: Request, role: str = Depends(may_look)):
+    """Previews show what a team's users asked for, so only the admin sees them - except for the
+    platform's own sample apps and teams made by judges."""
+    db = request.app.state.store.pool
+    samples = await db.fetch(
+        """SELECT s.request_id, s.created_at, s.team_id, t.name AS team, t.created_by, primary_model, candidate_model,
+                  primary_ms, candidate_ms, similarity, same_tools, valid_json, error, primary_text, candidate_text
+           FROM shadow_results s JOIN teams t ON t.id = s.team_id ORDER BY s.created_at DESC LIMIT 20""")
+    shown = [dict(r) for r in samples]
+    for s in shown:
+        if role != "admin" and s["created_by"] not in ("judge", "system"):
+            s["primary_text"] = s["candidate_text"] = None
+    return {"report": await report(db), "samples": shown, "skipped": request.app.state.shadow.skipped}
 
 
 @api.get("/audit")

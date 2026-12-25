@@ -71,21 +71,21 @@ function used(spent, limit, format) {
   return `${format(spent)} of ${format(limit)}`;
 }
 async function teams() {
-  const {teams, defaults} = await api("teams"), mayEdit = t => role === "admin" || (role === "judge" && t.created_by === "judge");
+  const {teams, defaults, models} = await api("teams"), mayEdit = t => role === "admin" || (role === "judge" && t.created_by === "judge");
   const rows = teams.map(t => {
     const over = (t.budget_inr != null && t.spent_inr >= t.budget_inr) || (t.token_budget != null && t.tokens >= t.token_budget);
     return el("tr", {}, el("td", {title: t.id}, t.name, " ", el("span", {class: "muted"}, t.id.slice(-4))), el("td", {}, POLICY[t.routing_policy]),
       el("td", over ? {class: "bad"} : {}, used(t.spent_inr, t.budget_inr, inr), over ? ", used up" : ""), num(count(t.rpm_limit ?? defaults.rpm_limit)),
       el("td", {class: "wrap"}, t.blocked_topics.join(", ") || "–"), el("td", {}, t.cache_enabled ? "On" : "Off"), num(count(t.keys.length)),
-      el("td", {class: "n"}, mayEdit(t) ? button("Edit", () => editTeam(t, defaults), "small") : null));
+      el("td", {class: "n"}, mayEdit(t) ? button("Edit", () => editTeam(t, defaults, models), "small") : null));
   });
   const box = el("div", {class: "scroll", id: "list"});
   $("view").replaceChildren(el("section", {class: "card", style: "margin:0"}, el("div", {class: "head"}, el("h2", {}, "Teams"),
-    el("span", {class: "muted"}, "Budgets are per month, limits per key and minute"), canChange() ? el("span", {class: "push"}, button("New team", () => editTeam(null, defaults), "main")) : null), box));
+    el("span", {class: "muted"}, "Budgets are per month, limits per key and minute"), canChange() ? el("span", {class: "push"}, button("New team", () => editTeam(null, defaults, models), "main")) : null), box));
   table("list", [["Team"], ["Routing"], ["Spend this month"], ["Requests/min", 1], ["Blocked topics"], ["Cache"], ["Keys", 1], ["", 1]], rows, "No teams yet.");
 }
-function editTeam(t, defaults) {
-  const v = t || {name: "", routing_policy: "cheapest", blocked_topics: [], cache_enabled: true, keys: []}, positive = {type: "number", min: 0, step: "any"};
+function editTeam(t, defaults, models) {
+  const v = t || {name: "", routing_policy: "cheapest", blocked_topics: [], cache_enabled: true, shadow_percent: 100, keys: []}, positive = {type: "number", min: 0, step: "any"};
   const keys = t ? el("div", {class: "wide field"}, el("span", {}, "API keys"), ...v.keys.map(k => el("div", {class: "actions", style: "justify-content:flex-start;margin:6px 0"},
       el("span", {class: "key"}, k.prefix + "…"), el("span", {class: "muted"}, "since " + time(k.created_at, true)), revoke(t, k))),
       button("Create another key", async () => { try { showKey((await api(`teams/${t.id}/keys`, "POST")).api_key); show(); } catch (e) { alertIn(e); } }, "small")) : null;
@@ -94,10 +94,11 @@ function editTeam(t, defaults) {
     field("Budget per month in ₹ (empty = no limit)", input("budget_inr", v.budget_inr, positive)), field("Token budget per month (empty = no limit)", input("token_budget", v.token_budget, {...positive, step: 1})),
     field(`Requests per minute and key (empty = ${defaults.rpm_limit})`, input("rpm_limit", v.rpm_limit, {...positive, step: 1})), field("Blocked topics, separated by commas", input("blocked_topics", v.blocked_topics.join(", "))),
     field(`Cache: least similarity (empty = ${defaults.cache_threshold})`, input("cache_threshold", v.cache_threshold && +v.cache_threshold.toFixed(4), {type: "number", min: .5, max: 1, step: "any"})), field(`Cache: keep answers for … hours (empty = ${defaults.cache_ttl_s / 3600})`, input("ttl", v.cache_ttl_s && v.cache_ttl_s / 3600, {type: "number", min: .01, max: 720, step: "any"})),
+    field("Shadow traffic: also ask this model", select("shadow_model", [["", "Off"], ...models.map(m => [m, m.split("/").pop()])], v.shadow_model || "")), field("… for this share of the requests, in %", input("shadow_percent", v.shadow_percent, {type: "number", min: 1, max: 100, step: 1, required: ""})),
     check("cache_enabled", "Answer repeated questions from the cache", v.cache_enabled), keys)],
     t ? "Save" : "Create team", async f => {
       const d = f.elements, body = {name: d.name.value.trim(), routing_policy: d.routing_policy.value, budget_inr: optional(d.budget_inr.value), token_budget: optional(d.token_budget.value), rpm_limit: optional(d.rpm_limit.value),
-        blocked_topics: d.blocked_topics.value.split(",").map(x => x.trim()).filter(Boolean), cache_enabled: d.cache_enabled.checked, cache_threshold: optional(d.cache_threshold.value), cache_ttl_s: d.ttl.value ? Math.round(d.ttl.value * 3600) : null};
+        blocked_topics: d.blocked_topics.value.split(",").map(x => x.trim()).filter(Boolean), cache_enabled: d.cache_enabled.checked, cache_threshold: optional(d.cache_threshold.value), shadow_model: d.shadow_model.value || null, shadow_percent: Number(d.shadow_percent.value), cache_ttl_s: d.ttl.value ? Math.round(d.ttl.value * 3600) : null};
       if (t) { await api("teams/" + t.id, "PATCH", body); return; }
       const made = await api("teams", "POST", body);
       showKey(made.api_key); show(); return false;
@@ -213,6 +214,18 @@ function newDataset(sets) {
     });
 }
 
+/* ---------------------------------------------------------------- shadow */
+async function shadow() {
+  const {report, samples, skipped} = await api("shadow"), change = (a, b) => a && b ? (b >= a ? "+" : "−") + pct(Math.abs(b / a - 1)) : "–";
+  const pair = (a, b, f) => el("td", {class: "n"}, `${f(a)} → ${b == null ? "–" : f(b)}`, el("br"), el("span", {class: "muted"}, change(a, b)));
+  $("view").replaceChildren(el("section", {class: "card", style: "margin:0"}, el("div", {class: "head"}, el("h2", {}, "Candidate models, last 7 days"), el("span", {class: "muted"}, "Model in use → candidate. Callers only ever get the answer of the model in use", skipped ? `; ${count(skipped)} skipped to protect normal traffic` : "")), el("div", {class: "scroll", id: "list"})),
+    el("section", {class: "card"}, el("div", {class: "head"}, el("h2", {}, "Latest answers side by side"), el("span", {class: "muted"}, "Personal data is hidden")), el("div", {class: "scroll", id: "samples"})));
+  table("list", [["Team"], ["In use → candidate"], ["Requests", 1], ["Failed", 1], ["Time, p50", 1], ["Time, p95", 1], ["Cost per answer", 1], ["Same meaning", 1], ["Same tool calls", 1], ["Valid JSON", 1]], report.map(r => el("tr", {}, el("td", {}, r.team), el("td", {}, `${short(r.primary_model)} → ${short(r.candidate_model)}`), num(count(r.requests)), num(r.failed || "–"),
+    pair(r.primary_p50, r.candidate_p50, ms), pair(r.primary_p95, r.candidate_p95, ms), pair(r.primary_cost, r.candidate_cost, inr), num(pct(r.similarity)), num(pct(r.same_tools)), num(pct(r.valid_json)))), "No shadow traffic yet. Edit a team and choose a model under “Shadow traffic”.");
+  table("samples", [["Time"], ["Team"], ["Model in use"], ["Candidate"], ["Same meaning", 1]], samples.map(s => el("tr", {}, el("td", {}, time(s.created_at, true)), el("td", {}, s.team), el("td", {class: "wrap"}, s.primary_text ?? "only visible to the admin", el("br"), el("span", {class: "muted"}, `${short(s.primary_model)}, ${ms(s.primary_ms)}`)),
+    el("td", {class: "wrap"}, s.error ? el("span", {class: "bad"}, "✕ " + s.error) : s.candidate_text ?? "only visible to the admin", el("br"), el("span", {class: "muted"}, `${short(s.candidate_model)}, ${ms(s.candidate_ms)}`)), num(s.same_tools != null ? (s.same_tools ? "✓ same tools" : "✕ other tools") : pct(s.similarity)))), "Nothing to compare yet.");
+}
+
 /* ---------------------------------------------------------------- activity */
 async function activity() {
   const {entries} = await api("audit");
@@ -222,7 +235,7 @@ async function activity() {
 }
 
 /* ---------------------------------------------------------------- frame */
-const TABS = {teams: ["Teams", teams], prompts: ["Prompts", prompts], evals: ["Evals", evals], activity: ["Activity", activity]};
+const TABS = {teams: ["Teams", teams], prompts: ["Prompts", prompts], evals: ["Evals", evals], shadow: ["Shadow", shadow], activity: ["Activity", activity]};
 function fail(e) { $("error").textContent = e.message; $("error").hidden = false; }
 async function show() {
   clearTimeout(timer);

@@ -115,7 +115,7 @@ function render(m, list) {
       el("td", {class: "barcell"}, x.spend_inr ? el("span", {class: "bar", style: `width:${100 * x.spend_inr / most}%`}) : null),
       num(inr(x.spend_inr)), num(inr(x.saved_inr)), num(count(x.tokens)), num(count(x.requests)), num(pct(x.error_rate)), num(pct(x.cache_hit_rate)), num(ms(x.p95)))),
     "No team has sent a request in this period.");
-  const NAMES = {guardrail: "topic checks", embedding: "embeddings", cache_judge: "cache checks"};
+  const NAMES = {guardrail: "topic checks", embedding: "embeddings", cache_judge: "cache checks", shadow: "shadow calls"};
   $("platform").textContent = m.platform_calls.length ? "Platform's own calls, not charged to teams: " + m.platform_calls.map(p => `${count(p.calls)} ${NAMES[p.kind] || p.kind} (${inr(p.spend_inr)})`).join(", ") : "";
 
   table("models", [["Model"], ["Requests", 1], ["p50", 1], ["p95", 1], ["Tokens", 1], ["Spend", 1]],
