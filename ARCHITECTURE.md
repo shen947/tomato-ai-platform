@@ -1,6 +1,6 @@
 # Architecture
 
-Status: Day 4. Sections marked *planned* are designed but not built.
+Status: Day 5. Sections marked *planned* are designed but not built.
 
 ## Request path
 
@@ -33,6 +33,8 @@ entries are written by background tasks. Traces go to a Redis stream; a separate
 | `api_keys` | SHA-256 hash of each key; the plain key is shown once |
 | `prompts`, `prompt_versions` | Prompt templates; `prompts.live_version` is the pointer that a promotion moves |
 | `datasets`, `dataset_items`, `eval_runs`, `eval_results` | Eval questions, runs and every single answer |
+| `shadow_results` | One row per compared request: time, cost, similarity, tool calls, error |
+| `mock_orders`, `agent_sessions`, `agent_actions` | Sample data and conversations of the refund agent |
 | `audit_log` | Every change in the control plane, with the role that made it |
 | `semantic_cache` | Question, embedding, answer, team, context hash, expiry |
 | `traces` | One row per request, including refused ones; kept for 14 days |
@@ -112,6 +114,12 @@ refunds and the ₹2,000 limit itself, so a customer who talks the model into so
 refusal. The agent only reaches models over HTTP through the gateway, with its own team key and a
 protected registry prompt. Its calls carry `X-Tomato-Session`, which groups them in the dashboard.
 
+**Shadow traffic must not hurt normal traffic.** It starts after the caller has the answer, at most
+five calls run at once (more are skipped, not queued), it avoids a provider in trouble, and its
+failures do not count for the circuit breaker. Similar meaning is measured with embeddings: good for
+spotting a candidate that answers differently, not proof that its answers are right. Use an eval for
+that.
+
 **PII redaction is one-way.** Real values are not put back into the answer. Agents must therefore
 look customers up by order ID, not by phone number. Patterns ignore checksums on purpose: hiding a
 mistyped ID is harmless, leaking it is not. A bare 10-digit number starting with 6-9 is treated as
@@ -131,7 +139,9 @@ the response header says `x-tomato-topic-check: degraded`.
 ## What breaks first at 10x traffic
 
 1. Provider quotas (free tier), long before our own code.
-2. The single Python process: it relays every stream chunk. Next step: several gateway instances.
+2. CPU of the single Python process, because it relays every stream chunk: about 11 ms of CPU per
+   request with 60 chunks, so at most some 90 requests per second and core. Next step: several gateway
+   instances.
 3. With several instances, breaker state and quota cooldowns must move to Redis.
 4. Ledger inserts, one per request. Next step: batches written by the queue consumer.
 

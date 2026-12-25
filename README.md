@@ -73,6 +73,36 @@ compares accuracy, response time and cost.
 `X-Tomato-Fallback: off` pins a request to the model it names. Evals use it, so that an answer from
 another model is never counted for the wrong one.
 
+## Shadow traffic
+
+Choose a candidate model for a team in `/admin`, and a share of its requests is also sent there in
+the background. Callers only ever get the answer of the model in use and do not pay for the copy.
+The *Shadow* tab compares response time, cost, meaning, tool calls and valid JSON.
+
+## Load test
+
+50 streams open at the same time for 20 seconds, 60 chunks each, against a fake provider with 300 ms
+to the first token. "Added" is the time to the first token minus the same time without the gateway.
+Gateway, Redis, Postgres, provider and load generator shared a machine with 2 cores (25 December).
+
+| | Added, p50 | Added, p95 | Incomplete |
+|---|---|---|---|
+| 50 streams, steady (about 33 new requests per second) | 5-7 ms | 8-12 ms | 0 |
+| 50 streams, all starting in the same instant | about 0 ms | usually under 20 ms, 59-80 ms in 3 of 15 runs | 0 |
+| Gateway held to 10% of a core, 50 streams | 553 ms | 684 ms | 0 |
+| Gateway held to 10% of a core, 5 streams | 4 ms | 10 ms | 0 |
+
+The target of 50 ms at p95 is met under steady load on a normal core. When all 50 start in the same
+instant it is usually met; the load generator and the provider compete for the same two cores then, so
+those numbers jump around. It is **not** met with 50 streams on a tenth
+of a core, which is roughly what the free hosting plan gives this demo: requests then wait for the
+CPU, but none fail. At 200 streams the test machine itself was the limit.
+
+```bash
+uvicorn loadtest.fake_provider:app --port 9100 --log-level warning     # GROQ_BASE_URL=GEMINI_BASE_URL=http://localhost:9100
+python -m loadtest.run --gateway http://localhost:8000 --provider http://localhost:9100 --seconds 20
+```
+
 ## Semantic cache
 
 A repeated question is answered without calling a model. `x-tomato-cache` says what happened:
@@ -122,7 +152,9 @@ Live: https://tomato-ai-platform-3y9b.onrender.com
 | M7 | A trace per request through a queue, dashboard with p50/p95, error rate and spend by team | ✅ |
 | M8 | Refund agent with tools on a mock orders database, running through the gateway: `/agent` | ✅ |
 | G1 | Admin UI for teams, keys, budgets, policies, prompts and evals | ✅ |
-| G2, G3, bonus | Load test, shadow traffic, MCP | ⏳ |
+| G2 | Load test with 50 concurrent streams: 8-12 ms added at p95 on a normal CPU core | ✅ |
+| G3 | Shadow traffic to a candidate model, with a comparison report | ✅ |
+| Bonus | MCP server | ⏳ |
 
 ## Dashboard
 
@@ -145,3 +177,4 @@ deployment. Every change appears under *Activity*.
 | 22 Dec | Claude | Reviewed the Day 1 design at my request, fixed what it found, wrote budgets, guardrails and tests | Asked for the design review before building further |
 | 23 Dec | Claude | Wrote the semantic cache, tracing, trace worker, dashboard and tests; calibrated the cache with 28 real question pairs | Chose to stay on free tiers, which shaped the cache and the single container |
 | 24 Dec | Claude | Wrote the prompt registry, eval runner, admin API and page, and tests | Kept the daily schedule and the free-tier limits that shaped the eval size |
+| 25 Dec | Claude | Wrote the refund agent, load test, shadow traffic and tests | Kept the project on free hosting, which is why the README shows numbers for a tenth of a core |
