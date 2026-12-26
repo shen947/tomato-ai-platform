@@ -45,7 +45,7 @@ class Settings(BaseSettings):
     # Where the eval runner finds the gateway. Empty = same machine, port $PORT.
     gateway_url: str = ""
 
-    # Set by Render itself; turns on the daytime keep-alive (see keepalive.py).
+    # Set by Render itself; turns on the keep-alive (see keepalive.py).
     render_external_url: str = ""
 
     # Resilience knobs.

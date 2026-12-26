@@ -135,11 +135,29 @@ def test_models_endpoint(client, api_key):
     assert "auto" in ids and "groq/openai/gpt-oss-120b" in ids
 
 
-def test_keep_alive_window():
-    from datetime import datetime
+def test_keep_alive_goes_on_after_a_failed_ping(monkeypatch):
+    import asyncio
 
-    from tomato.keepalive import awake_hours
-    assert [awake_hours(datetime(2027, 1, 5, h)) for h in (1, 2, 7, 8, 23)] == [True, False, False, True, True]
+    import httpx
+
+    from tomato import keepalive
+    pings = []
+
+    def answer(request):
+        pings.append(str(request.url))
+        if len(pings) == 1:
+            raise httpx.ConnectError("down")
+        return httpx.Response(200)
+
+    async def run():
+        task = asyncio.create_task(keepalive.keep_awake("https://x.test", httpx.MockTransport(answer)))
+        while len(pings) < 3:
+            await asyncio.sleep(0.001)
+        task.cancel()
+    assert keepalive.INTERVAL_S < 15 * 60 / 2  # one lost ping must not let the instance sleep
+    monkeypatch.setattr(keepalive, "INTERVAL_S", 0)
+    asyncio.run(asyncio.wait_for(run(), 5))
+    assert pings[0] == "https://x.test/health"
 
 
 def test_health_shows_the_providers_daily_quota(client, api_key, upstream):
