@@ -187,9 +187,9 @@ deployment. Every change appears under *Activity*.
 
 | Date | Tool | What it did | My part |
 |---|---|---|---|
-| 21 Dec | Claude | Read the brief, proposed the stack, wrote the gateway, router, circuit breaker and tests | Chose Python/FastAPI, the providers and the hosting |
-| 22 Dec | Claude | Reviewed the Day 1 design at my request, fixed what it found, wrote budgets, guardrails and tests | Asked for the design review before building further |
-| 23 Dec | Claude | Wrote the semantic cache, tracing, trace worker, dashboard and tests; calibrated the cache with 28 real question pairs | Chose to stay on free tiers, which shaped the cache and the single container |
-| 24 Dec | Claude | Wrote the prompt registry, eval runner, admin API and page, and tests | Kept the daily schedule and the free-tier limits that shaped the eval size |
+| 21 Dec | Claude | Read the brief, proposed the stack, wrote the gateway, router, circuit breaker and tests | Chose Python/FastAPI, Groq and Gemini, and a zero-cost setup; created the repository |
+| 22 Dec | Claude | Reviewed the Day 1 design at my request, fixed what it found, wrote budgets, guardrails and tests | Asked for a design review before building further, which led to fixes in the breaker and fallback; set up the hosting and API keys, put the app live and approved automatic deploys |
+| 23 Dec | Claude | Wrote the semantic cache, tracing, trace worker, dashboard and tests; calibrated the cache with 28 real question pairs | Chose to stay on free tiers instead of paying for higher Groq limits, which shaped the cache and the single container |
+| 24 Dec | Claude | Wrote the prompt registry, eval runner, admin API and page, and tests | Kept the work in daily steps and within the free limits, which set the eval size |
 | 25 Dec | Claude | Wrote the refund agent, load test, shadow traffic and tests | Kept the project on free hosting, which is why the README shows numbers for a tenth of a core |
-| 26 Dec | Claude | Wrote the MCP server, Hindi PII detection, the round-the-clock keep-alive and their tests | Decided to finish and submit today, and to keep the demo awake all day |
+| 26 Dec | Claude | Wrote the MCP server, Hindi PII detection, the round-the-clock keep-alive and their tests | Decided to keep the demo awake all day and to submit today |
