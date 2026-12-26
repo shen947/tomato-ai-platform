@@ -24,15 +24,18 @@ def test_which_team_spent_the_most_yesterday(client, rpc):
     pool, store = client.app.state.store.pool, client.app.state.store
     noon = datetime.now(IST).replace(hour=12, minute=0) - timedelta(days=1)
 
+    mine = set()  # the test database keeps the rows of earlier runs
+
     async def spend():
         for name, cost, when, kind in [("Small", 1, noon, "chat"), ("Big", 5, noon, "chat"), ("Old", 50, noon - timedelta(days=1), "chat"),
                                        ("Platform", 90, noon, "shadow")]:
             team = await store.create_team(name=f"MCP {name}")
+            mine.add(team.id)
             await pool.execute("""INSERT INTO usage_ledger (request_id, team_id, key_id, provider, model, prompt_tokens, completion_tokens, cost_inr, created_at, kind)
                                   VALUES ($1, $2, 'k', 'groq', 'm', 10, 5, $3, $4, $5)""", f"mcp-{team.id}", team.id, cost, when, kind)
     client.portal.call(spend)
     teams = [t for t in call(rpc, "spend_by_team", period="yesterday")["structuredContent"]["teams_highest_spend_first"]
-             if t["team"].startswith("MCP ")]
+             if t["team_id"] in mine]
     assert [(t["team"], t["spent_inr"], t["tokens"]) for t in teams] == [("MCP Big", 5, 15), ("MCP Small", 1, 15)]
 
 
