@@ -13,7 +13,7 @@ from redis.asyncio import Redis
 from .agent import api as agent_api
 from .agent.core import RefundAgent, ensure_prompt
 from .config import Settings, get_settings
-from .controlplane import admin, dashboard, eval_hooks
+from .controlplane import admin, dashboard, eval_hooks, mcp
 from .controlplane.prompts import PromptError, PromptRegistry
 from .controlplane.store import ControlPlaneStore
 from .db import create_pool, run_migrations
@@ -73,6 +73,7 @@ def create_app(settings: Settings | None = None, transport=None) -> FastAPI:
     app.include_router(gateway_api.router)
     app.include_router(dashboard.router)
     app.include_router(admin.router)
+    app.include_router(mcp.router)
     app.include_router(agent_api.router)
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
