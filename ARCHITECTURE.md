@@ -144,6 +144,17 @@ the response header says `x-tomato-topic-check: degraded`.
 **Prices** are list prices in USD at a fixed ₹92.5, including the announced rise of
 `gemini-3.8-flash` on 1 January 2027. "Thinking" tokens are counted as output.
 
+## What broke while building it
+
+| What happened | Cause | Fix |
+|---|---|---|
+| Requests stalled for up to 20 s | Gemini's free tier hung without an error | A second model starts after 3 s and the first answer wins (`router.py`) |
+| A provider stayed locked out | A caller hung up during the breaker's probe, so the probe never ended | The probe slot is released (`resilience.py`) |
+| Similarity alone would have served wrong answers | Lookalike questions scored as high as real matches in 28 test pairs | Extra checks, then a small model for unclear cases (`cache.py`) |
+| Shutdown hung | Draining background writes could loop forever | The drain ends (`usage.py`) |
+| An eval run failed during a deploy | The new instance revoked the key of the old one | Keys overlap, and a refused key is not counted as a wrong answer (`workers/evals.py`) |
+| The live link answered 502 | The free host sleeps, and requests from scripts do not wake it | The app calls itself every 5 minutes (`keepalive.py`) |
+
 ## What breaks first at 10x traffic
 
 1. Provider quotas (free tier), long before our own code.
