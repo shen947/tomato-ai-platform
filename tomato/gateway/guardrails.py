@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import re
+import unicodedata
 from collections import Counter, OrderedDict
 
 import jsonschema
@@ -25,18 +26,30 @@ log = logging.getLogger(__name__)
 # half-matched as an Aadhaar number, or "+91 ..." as something shorter.
 # Aadhaar has a checksum and PAN has reserved letters, but we ignore both on purpose: hiding a
 # mistyped ID is harmless, leaking it is not.
+#
+# Hindi: digits of any script are read as 0-9 (९८७६ = 9876), and \w means Latin letters only, so that
+# a number is also found when Hindi text touches it ("नंबर9876543210है"). Numbers spelled out in
+# Hindi words are found when at least ten digit words follow each other.
 _SEP = r"[ .-]?"
+_HINDI_DIGIT = "(?:शून्य|ज़ीरो|ज़ीरो|जीरो|एक|दो|तीन|चार|पाँच|पांच|छह|छः|छ:|छे|सात|आठ|नौ)"
 PII_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("EMAIL", re.compile(r"[\w.+%-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63})+")),
-    ("CARD", re.compile(r"(?<!\w)\d{4}[ -]?\d{4}[ -]?\d{4}[ -]?\d{4}(?!\w)")),
+    ("CARD", re.compile(r"(?<!\w)\d{4}[ -]?\d{4}[ -]?\d{4}[ -]?\d{4}(?!\w)", re.ASCII)),
     ("PHONE", re.compile(r"\+\d(?:[ .()-]{0,2}\d){9,14}(?!\d)")),                      # +91 98765 43210
-    ("PHONE", re.compile(r"(?<!\w)91[ -]?[6-9]\d{4}[ -]?\d{5}(?!\w)")),                # 919876543210
-    ("AADHAAR", re.compile(r"(?<!\w)\d{4}[ -]?\d{4}[ -]?\d{4}(?!\w)")),
-    ("PAN", re.compile(r"(?<!\w)[A-Z]{5}[ -]?\d{4}[ -]?[A-Z](?!\w)", re.IGNORECASE)),
+    ("PHONE", re.compile(r"(?<!\w)91[ -]?[6-9]\d{4}[ -]?\d{5}(?!\w)", re.ASCII)),                # 919876543210
+    ("AADHAAR", re.compile(r"(?<!\w)\d{4}[ -]?\d{4}[ -]?\d{4}(?!\w)", re.ASCII)),
+    ("PAN", re.compile(r"(?<!\w)[A-Z]{5}[ -]?\d{4}[ -]?[A-Z](?!\w)", re.IGNORECASE | re.ASCII)),
     ("PHONE", re.compile(                                                               # 10 digits, usual groupings
         rf"(?<!\w)0?(?:[6-9]\d{{4}}{_SEP}\d{{5}}|[6-9]\d{{2}}{_SEP}\d{{3}}{_SEP}\d{{4}}"
-        rf"|[6-9]\d{{3}}{_SEP}\d{{3}}{_SEP}\d{{3}}|[6-9]\d{{3}}{_SEP}\d{{4}}{_SEP}\d{{2}})(?!\d)")),
+        rf"|[6-9]\d{{3}}{_SEP}\d{{3}}{_SEP}\d{{3}}|[6-9]\d{{3}}{_SEP}\d{{4}}{_SEP}\d{{2}})(?!\d)", re.ASCII)),
+    ("NUMBER", re.compile(rf"(?<![ऀ-ॿ]){_HINDI_DIGIT}(?:[\s,.-]+{_HINDI_DIGIT}){{9,}}(?![ऀ-ॿ])")),
 ]
+
+
+def latin_digits(text: str) -> str:
+    """The same text with every digit as 0-9. The length stays the same, so positions match."""
+    return text if text.isascii() else "".join(
+        str(unicodedata.decimal(c)) if c.isdecimal() else c for c in text)
 
 
 class Redactor:
@@ -48,7 +61,11 @@ class Redactor:
 
     def text(self, value: str) -> str:
         for kind, pattern in PII_PATTERNS:
-            value = pattern.sub(lambda m, kind=kind: self._placeholder(kind, m.group()), value)
+            parts, position = [], 0
+            for m in pattern.finditer(latin_digits(value)):  # everything else keeps its own digits
+                parts += [value[position:m.start()], self._placeholder(kind, m.group())]
+                position = m.end()
+            value = "".join(parts) + value[position:]
         return value
 
     def _placeholder(self, kind: str, found: str) -> str:

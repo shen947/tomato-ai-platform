@@ -126,3 +126,15 @@ def test_broken_schema_is_a_400_and_remote_refs_are_not_fetched(client, api_key,
     remote = {"type": "json_schema", "json_schema": {"name": "x", "schema": {"$ref": "http://localhost:1/s.json"}}}
     upstream.replies = ["{}", "{}"]
     assert ask(client, api_key, response_format=remote).status_code == 502
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("मेरा नंबर ९८७६५४३२१० है", "मेरा नंबर [PHONE_1] है"),
+    ("नंबर9876543210है और ९८७६५ ४३२१०", "नंबर[PHONE_1]है और [PHONE_1]"),
+    ("आधार १२३४ ५६७८ ९०१२, ऑर्डर ४८२१३, ₹४५०", "आधार [AADHAAR_1], ऑर्डर ४८२१३, ₹४५०"),
+    ("पैन ABCDE1234Fहै, ईमेल ravi@example.com पर", "पैन [PAN_1]है, ईमेल [EMAIL_1] पर"),
+    ("फोन करो नौ आठ सात छह पाँच चार तीन दो एक शून्य पर", "फोन करो [NUMBER_1] पर"),
+    ("एक नान और दो रोटी, तीन चार बार बोला", "एक नान और दो रोटी, तीन चार बार बोला"),
+])
+def test_hindi_text(text, expected):
+    assert Redactor().text(text) == expected
