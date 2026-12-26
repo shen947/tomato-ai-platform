@@ -79,6 +79,17 @@ Choose a candidate model for a team in `/admin`, and a share of its requests is 
 the background. Callers only ever get the answer of the model in use and do not pay for the copy.
 The *Shadow* tab compares response time, cost, meaning, tool calls and valid JSON.
 
+## MCP server
+
+`/mcp` lets an assistant ask about the platform: spend by team, budgets, health, recent failures,
+prompts and evals. It only reads. On the demo it is as open as the dashboard; with
+`PUBLIC_DASHBOARD=false` it needs the admin token as Bearer.
+
+```bash
+claude mcp add --transport http tomato https://tomato-ai-platform-3y9b.onrender.com/mcp
+# then ask: "Which team spent the most yesterday?"
+```
+
 ## Load test
 
 50 streams open at the same time for 20 seconds, 60 chunks each, against a fake provider with 300 ms
@@ -122,7 +133,8 @@ services (written for this, not yet tried on a machine with Docker).
 ## Deploy
 
 `render.yaml` is a Render Blueprint: one free web service and one free Redis. Postgres comes from
-Neon. Design and trade-offs: [ARCHITECTURE.md](ARCHITECTURE.md).
+Neon. The free service would stop after 15 minutes without traffic, so it calls itself every 5 minutes
+(`tomato/keepalive.py`). Design and trade-offs: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Required contract
 
@@ -154,7 +166,9 @@ Live: https://tomato-ai-platform-3y9b.onrender.com
 | G1 | Admin UI for teams, keys, budgets, policies, prompts and evals | ✅ |
 | G2 | Load test with 50 concurrent streams: 8-12 ms added at p95 on a normal CPU core | ✅ |
 | G3 | Shadow traffic to a candidate model, with a comparison report | ✅ |
-| Bonus | MCP server | ⏳ |
+| Bonus | MCP server over the platform: "which team spent the most yesterday?" | ✅ |
+| Bonus | PII detection in Hindi text | ✅ |
+| Bonus | A/B routing | not built |
 
 ## Dashboard
 
@@ -178,3 +192,4 @@ deployment. Every change appears under *Activity*.
 | 23 Dec | Claude | Wrote the semantic cache, tracing, trace worker, dashboard and tests; calibrated the cache with 28 real question pairs | Chose to stay on free tiers, which shaped the cache and the single container |
 | 24 Dec | Claude | Wrote the prompt registry, eval runner, admin API and page, and tests | Kept the daily schedule and the free-tier limits that shaped the eval size |
 | 25 Dec | Claude | Wrote the refund agent, load test, shadow traffic and tests | Kept the project on free hosting, which is why the README shows numbers for a tenth of a core |
+| 26 Dec | Claude | Wrote the MCP server, Hindi PII detection, the round-the-clock keep-alive and their tests | Decided to finish and submit today, and to keep the demo awake all day |

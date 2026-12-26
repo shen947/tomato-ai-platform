@@ -1,6 +1,6 @@
 # Architecture
 
-Status: Day 5. Sections marked *planned* are designed but not built.
+Everything described here is built, except the steps called "next step".
 
 ## Request path
 
@@ -124,6 +124,14 @@ that.
 look customers up by order ID, not by phone number. Patterns ignore checksums on purpose: hiding a
 mistyped ID is harmless, leaking it is not. A bare 10-digit number starting with 6-9 is treated as
 a phone number.
+
+**Hindi text.** Devanagari digits count as digits, and a number is found even when Hindi letters touch
+it. Ten or more digit words in a row ("नौ आठ सात ...") are hidden too. Names and addresses are not
+detected in any language: patterns cannot do that, and a model call would delay every request.
+
+**The MCP server is stateless and read-only.** Each call is one JSON-RPC message, so any instance can
+answer it. It uses fixed queries instead of letting a model write SQL, and never returns prompts or
+answers.
 
 **Blocked topics fail open.** If the classifier is unreachable, only the keyword check applies and
 the response header says `x-tomato-topic-check: degraded`.
